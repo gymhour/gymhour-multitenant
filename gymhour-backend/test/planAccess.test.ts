@@ -3,11 +3,15 @@ import { downgradeStillScheduled, effectivePlanCode, hasPaidFeature } from '../s
 import { tierCodeFromPlanCode } from '../src/services/billingCatalog.service.js';
 
 describe('plan features', () => {
-  it('allows all features during the free trial, even if a plan was purchased early', () => {
-    const future = new Date('2026-11-10T00:00:00Z');
-    const now = new Date('2026-10-29T00:00:00Z');
-    expect(hasPaidFeature('TRIAL', null, 'AI', future, now)).toBe(true);
-    expect(hasPaidFeature('PAID', 'ESSENTIAL', 'CHECK_IN', future, now)).toBe(true);
+  it('allows all features during the free trial while no plan was paid', () => {
+    expect(hasPaidFeature('TRIAL', null, 'AI')).toBe(true);
+    expect(hasPaidFeature('TRIAL', null, 'MEMBER_PAYMENTS')).toBe(true);
+  });
+
+  it('a plan paid during the trial replaces it: Esencial blocks the Pro features right away', () => {
+    expect(hasPaidFeature('PAID', 'ESSENTIAL', 'CHECK_IN')).toBe(false);
+    expect(hasPaidFeature('PAID', 'ESSENTIAL', 'MEMBER_PAYMENTS')).toBe(false);
+    expect(hasPaidFeature('PAID', 'PRO', 'CHECK_IN')).toBe(true);
   });
 
   it('restricts Esencial and enables Pro', () => {

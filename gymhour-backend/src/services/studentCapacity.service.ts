@@ -8,8 +8,8 @@ export const requireStudentCapacity = (change: Change) => async (req: Request, r
   try {
     const tenantId = req.user!.tenantId;
     const access = await tenantPlanAccess(tenantId);
-    if (!access.scheduledPlanCode && (access.state === 'EXEMPT' || access.state === 'TRIAL'
-      || access.trialEndsAt && access.trialEndsAt > new Date())) { next(); return; }
+    // La prueba gratis no tiene límite mientras no se pagó un plan; después rige el límite del plan pagado.
+    if (!access.scheduledPlanCode && (access.state === 'EXEMPT' || access.state === 'TRIAL')) { next(); return; }
     const limit = access.tierCode === 'ESSENTIAL' || access.scheduledPlanCode === 'ESSENTIAL_MONTHLY'
       ? 100 : access.tierCode === 'PRO' ? 200 : null;
     if (limit === null) { next(); return; }

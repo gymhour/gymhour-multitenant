@@ -8,8 +8,10 @@ import { liveSubscriptionOrders } from './tenantSubscription.service.js';
 export type PaidFeature = 'CHECK_IN' | 'ATTENDANCE' | 'CHURN' | 'AI' | 'MEMBER_PAYMENTS';
 export const PAID_FEATURES: PaidFeature[] = ['CHECK_IN', 'ATTENDANCE', 'CHURN', 'AI', 'MEMBER_PAYMENTS'];
 
-export function hasPaidFeature(state: string, tierCode: string | null, feature: PaidFeature, trialEndsAt?: Date | null, now = new Date()) {
-  if (state === 'EXEMPT' || (trialEndsAt && trialEndsAt > now)) return true;
+// La prueba gratis da todo Pro solo mientras el gimnasio no pagó. Si paga Esencial antes de que termine,
+// rige Esencial desde ese momento: las funciones Pro quedan bloqueadas e invitan a subir.
+export function hasPaidFeature(state: string, tierCode: string | null, _feature: PaidFeature) {
+  if (state === 'EXEMPT' || state === 'TRIAL') return true;
   if (state !== 'PAID') return false;
   return tierCode === 'PRO' || tierCode === 'LEGACY';
 }
@@ -57,7 +59,7 @@ export async function tenantPlanAccess(tenantId: number) {
       ? scheduled.toPlanCode : null,
     scheduledEffectiveAt: scheduled?.periodEnd ?? null,
     features: Object.fromEntries(PAID_FEATURES
-      .map(feature => [feature, hasPaidFeature(billing.state, tierCode, feature, tenant.trialEndsAt)])) as Record<PaidFeature, boolean> };
+      .map(feature => [feature, hasPaidFeature(billing.state, tierCode, feature)])) as Record<PaidFeature, boolean> };
 }
 
 export const requirePaidFeature = (feature: PaidFeature) => async (req: Request, res: Response, next: NextFunction) => {
