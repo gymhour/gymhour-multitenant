@@ -30,7 +30,9 @@ it('muestra planes, precios y medios de pago al administrador', async () => {
     transfer: {},
   } });
   renderExpired('ADMIN');
-  await waitFor(() => expect(screen.getByText(/42 socios activos/)).toBeTruthy());
+  await screen.findByRole('button', { name: /Esencial.*49.999/i });
+  expect(screen.getByText(/Encontrá el plan que acompaña a tu gimnasio/)).toBeTruthy();
+  expect(screen.queryByText('Planes mensuales')).toBeNull();
   expect(screen.getByRole('button', { name: /Esencial.*49.999/i })).toBeTruthy();
   expect(screen.getByRole('button', { name: /Pro.*99.999/i })).toBeTruthy();
   expect(screen.getByRole('link', { name: /A medida.*A consultar/i })).toBeTruthy();

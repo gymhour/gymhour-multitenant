@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, CreditCard, Landmark, LockKeyhole } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import gymhourLogo from '../../assets/gymhour/logo_gymhour_black_text_right.png';
+import gymhourLogoDark from '../../assets/gymhour/logo_gymhour_text_right.png';
 import apiClient from '../../axiosConfig';
 import { useAuth } from '../../context/AuthContext';
 import { subscriptionLink } from './subscriptionLink';
@@ -17,6 +18,15 @@ const cancelReasons = ['Es caro para mi gimnasio', 'No lo estoy usando', 'Me pas
 const TRANSFER_POLL_MS = 15_000;
 const TRANSFER_POLL_LIMIT_MS = 10 * 60 * 1000;
 const customDetails = ['Todo lo de Pro', 'Molinete o puerta', 'Cobros de socios y ARCA', 'Cobros automáticos con bancos (Macro, Galicia y otros)', 'Multisucursal y desarrollos a medida'];
+
+function SubscriptionBackButton() {
+  const navigate = useNavigate();
+  const goBack = () => navigate(window.history.state?.idx > 0 ? -1 : '/admin/inicio');
+
+  return <button type="button" className="subscription-expired__home" onClick={goBack}>
+    <ArrowLeft size={17} strokeWidth={1.8} aria-hidden="true" /> Volver
+  </button>;
+}
 
 export default function SubscriptionExpired({ plansPage = false, onPaid, onClose }) {
   const { user, tenant, refresh } = useAuth();
@@ -360,13 +370,13 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
   return <div className="subscription-expired">
     <section ref={cardRef} tabIndex={-1} className={`subscription-expired__card${order || showingChange ? ' subscription-expired__card--payment' : ''}`} role="dialog" aria-modal="true" aria-labelledby="subscription-expired-title" aria-describedby="subscription-expired-description">
       <div className="subscription-expired__header">
-        {plansPage && <Link className="subscription-expired__home" to="/admin/inicio"><ArrowLeft size={16} strokeWidth={1.8} aria-hidden="true" /> Volver al inicio</Link>}
-        <img className="subscription-expired__logo" src={gymhourLogo} alt="Gymhour" />
+        {plansPage && <SubscriptionBackButton />}
+        <div className="subscription-expired__brand"><img className="subscription-expired__logo subscription-expired__logo--light" src={gymhourLogo} alt="Gymhour" /><img className="subscription-expired__logo subscription-expired__logo--dark" src={gymhourLogoDark} alt="" aria-hidden="true" /></div>
       </div>
       <h1 id="subscription-expired-title">{confirmed ? 'Pago confirmado' : admin ? showingChange ? 'Completá el cambio' : order ? 'Completá el pago' : 'Elegí tu plan' : 'Tu acceso está en pausa'}</h1>
       <p id="subscription-expired-description">{confirmed ? `Tu plan ${plan?.tierLabel || ''} ya está activo.` : admin
         ? showingChange ? change.amountArs === 0 ? 'Programá Esencial para el próximo vencimiento.' : 'Finalizá el ajuste para activar tu nuevo plan.'
-          : order ? 'Finalizá el pago para activar tu plan.' : 'Elegí las funciones que necesitás para tu gimnasio.'
+          : order ? 'Finalizá el pago para activar tu plan.' : 'Encontrá el plan que acompaña a tu gimnasio, con las herramientas y la capacidad que necesitás hoy.'
         : `La suscripción de ${tenant?.name || 'tu gimnasio'} venció. Contactá al administrador para volver a usar Gymhour.`}</p>
       {admin && confirmed && <div className="subscription-checkout">
         <div className="subscription-checkout__active subscription-checkout__change" role="status">
@@ -396,7 +406,6 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
             <button type="button" className="subscription-checkout__back" onClick={() => { setReplaceSubscription(true); setError(''); }}>Pagar de otra forma</button>
           </div>}
           {!order && !showingChange && (!needsRecovery || replaceSubscription) && catalog?.plans?.length > 0 && <>
-            <div className="subscription-checkout__tier"><span>Planes mensuales</span><span>{catalog.activeStudents} socios activos</span></div>
             <div className="subscription-checkout__plans" role="group" aria-label="Plan de Gymhour">
               {catalog.plans.map(item => <button key={item.code} type="button"
                 className={`subscription-checkout__plan-card${selected === item.code ? ' selected' : ''}${item.tierCode === 'PRO' ? ' subscription-checkout__plan-card--pro' : ''}`}
