@@ -237,8 +237,14 @@
 .subscription-checkout__rebill rebill-checkout { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: 350px; }
 .subscription-checkout__back { justify-self: start; padding: 4px 0; border: 0; background: transparent; color: var(--billing-accent); font: inherit; font-size: 15px; cursor: pointer; }
 .subscription-checkout__error { max-width: none !important; padding: 12px 14px; border-radius: 8px; background: var(--billing-error-bg); color: var(--billing-error-ink) !important; }
-.subscription-checkout__help { justify-self: center; color: var(--billing-muted); font-size: 14px; text-underline-offset: 3px; }
-.subscription-checkout__help:hover { color: var(--billing-accent); }
+.subscription-checkout__cancel-link { justify-self: center; color: var(--billing-muted); font-size: 14px; }
+.subscription-checkout__cancel-link:hover { color: var(--billing-accent); }
+.subscription-expired__card--narrow { width: min(100%, 560px); }
+.subscription-checkout__cancel { display: grid; gap: 8px; }
+.subscription-checkout__cancel label { color: var(--billing-ink); font-size: 14px; font-weight: 500; }
+.subscription-checkout__cancel select { width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--billing-line); border-radius: 8px; background: var(--billing-surface); color: var(--billing-ink); font: inherit; font-size: 15px; }
+.subscription-checkout__cancel select:focus-visible { outline: 2px solid var(--billing-accent); outline-offset: 2px; }
+.subscription-checkout__cancel .subscription-checkout__primary { margin-top: 12px; }
 .subscription-expired button:focus-visible,
 .subscription-expired a:focus-visible { outline: 2px solid var(--billing-accent); outline-offset: 3px; }
 

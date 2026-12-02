@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import SubscriptionExpired, { resetRebillCheckoutState } from './SubscriptionExpired';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import SubscriptionExpired, { rememberSubscriptionReturnPath, resetRebillCheckoutState } from './SubscriptionExpired';
 import { useAuth } from '../../context/AuthContext';
 import apiClient from '../../axiosConfig';
 
@@ -38,10 +39,7 @@ it('muestra planes, precios y medios de pago al administrador', async () => {
   expect(screen.getByRole('link', { name: /A medida.*A consultar/i })).toBeTruthy();
   expect(screen.getByRole('button', { name: /Tarjeta Renovación automática cada mes/i })).toBeTruthy();
   expect(screen.getByRole('button', { name: /Transferencia Renovación manual al vencer/i })).toBeTruthy();
-  const link = screen.getByRole('link', { name: /Necesito ayuda/i });
-  expect(link.href).toContain('wa.me/5493415936396');
-  expect(decodeURIComponent(link.href)).toContain('Gimnasio Norte (gimnasio-norte)');
-  expect(decodeURIComponent(link.href)).toContain('Necesito ayuda con el pago de Gymhour o tengo una consulta sobre mi suscripción.');
+  expect(screen.queryByRole('link', { name: /Necesito ayuda/i })).toBeNull();
   expect(screen.queryByRole('button', { name: /Cerrar sesión/i })).toBeNull();
   expect(screen.queryByRole('button', { name: /Ya pagué/i })).toBeNull();
 });
@@ -205,8 +203,12 @@ it('cancela la suscripción con un motivo y conserva el acceso hasta el vencimie
   apiClient.post.mockResolvedValue({ data: { status: 'CANCELLED', accessUntil: active.paidUntil } });
   renderExpired('ADMIN');
   fireEvent.click(await screen.findByRole('button', { name: 'Cancelar suscripción' }));
+  expect(screen.getByRole('heading', { name: '¿Cancelar la suscripción?' })).toBeTruthy();
   expect(screen.getByText(/No se harán más débitos. Conservás el acceso hasta el 30\/11\/2099/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Volver' }));
+  expect(screen.queryByRole('button', { name: /Esencial.*49.999/i })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Cancelar suscripción' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Volver a los planes/i }));
+  expect(screen.getByRole('heading', { name: 'Elegí tu plan' })).toBeTruthy();
   expect(apiClient.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Cancelar suscripción' }));
   fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'Cierro el gimnasio' } });
@@ -407,4 +409,37 @@ it('retoma la compra con tarjeta preparada antes de recargar la página', async 
   expect(document.querySelector('rebill-checkout').getAttribute('plan-id')).toBe('test_pln_9');
   expect(sessionStorage.getItem('gymhour:rebill-pending:gimnasio-norte')).toBeNull();
   expect(apiClient.post).not.toHaveBeenCalled();
+});
+
+it('"Cerrar" cierra la página de suscripción con un solo clic, aunque el historial la repita', async () => {
+  apiClient.get.mockResolvedValue(recoveryCatalog({ state: 'PAID', inGrace: false, planCode: 'ESSENTIAL_MONTHLY', paymentMethod: 'CARD',
+    paidUntil: '2099-11-30T12:00:00Z', liveSubscriptionStatus: 'active' }));
+  useAuth.mockReturnValue({ user: { role: 'ADMIN', email: 'admin@example.com' }, tenant: { name: 'Gimnasio Norte', slug: 'gimnasio-norte' }, refresh: jest.fn() });
+  rememberSubscriptionReturnPath('/admin/socios?page=2');
+  rememberSubscriptionReturnPath('/admin/suscripcion');
+  rememberSubscriptionReturnPath('/login');
+  const Where = () => <p>{`en ${useLocation().pathname}${useLocation().search}`}</p>;
+  render(<MemoryRouter initialEntries={['/admin/socios?page=2', '/admin/suscripcion', '/admin/suscripcion']} initialIndex={2}>
+    <Routes>
+      <Route path="/admin/suscripcion" element={<SubscriptionExpired plansPage />} />
+      <Route path="*" element={<Where />} />
+    </Routes>
+  </MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cerrar' }));
+  expect(screen.getByText('en /admin/socios?page=2')).toBeTruthy();
+});
+
+it('"Cerrar" lleva al inicio si no hay una página anterior de la app', async () => {
+  apiClient.get.mockResolvedValue(recoveryCatalog({ state: 'PAID', inGrace: false, planCode: 'ESSENTIAL_MONTHLY', paymentMethod: 'CARD',
+    paidUntil: '2099-11-30T12:00:00Z', liveSubscriptionStatus: 'active' }));
+  useAuth.mockReturnValue({ user: { role: 'ADMIN', email: 'admin@example.com' }, tenant: { name: 'Gimnasio Norte', slug: 'gimnasio-norte' }, refresh: jest.fn() });
+  const Where = () => <p>{`en ${useLocation().pathname}`}</p>;
+  render(<MemoryRouter initialEntries={['/admin/suscripcion']}>
+    <Routes>
+      <Route path="/admin/suscripcion" element={<SubscriptionExpired plansPage />} />
+      <Route path="*" element={<Where />} />
+    </Routes>
+  </MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cerrar' }));
+  expect(screen.getByText('en /admin/inicio')).toBeTruthy();
 });

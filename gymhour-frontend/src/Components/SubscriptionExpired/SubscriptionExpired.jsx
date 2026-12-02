@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, CreditCard, Landmark, LockKeyhole } from 'lucide-react';
+import { Check, CreditCard, Landmark, LockKeyhole, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import gymhourLogo from '../../assets/gymhour/logo_gymhour_black_text_right.png';
 import gymhourLogoDark from '../../assets/gymhour/logo_gymhour_text_right.png';
@@ -49,12 +49,29 @@ function RebillCheckoutShell({ checkoutRef, children, failed }) {
   </div>;
 }
 
+// "Volver" lleva a la última página de la app que no sea la de suscripción. Volver con el historial (-1)
+// fallaba cuando la entrada anterior también era esta página (menú tocado dos veces o recarga del checkout):
+// había que tocar el botón varias veces.
+export const SUBSCRIPTION_PATH = '/admin/suscripcion';
+const RETURN_PATH_KEY = 'gymhour:subscription-return-path';
+export function rememberSubscriptionReturnPath(path) {
+  if (!path?.startsWith('/admin/') || path.split(/[?#]/)[0] === SUBSCRIPTION_PATH) return;
+  try { sessionStorage.setItem(RETURN_PATH_KEY, path); } catch { /* Sin sessionStorage se vuelve al inicio. */ }
+}
+function subscriptionReturnPath() {
+  try {
+    const path = sessionStorage.getItem(RETURN_PATH_KEY);
+    if (path && path.startsWith('/admin/') && path.split(/[?#]/)[0] !== SUBSCRIPTION_PATH) return path;
+  } catch { /* Sin sessionStorage se vuelve al inicio. */ }
+  return '/admin/inicio';
+}
+
 function SubscriptionBackButton() {
   const navigate = useNavigate();
-  const goBack = () => navigate(window.history.state?.idx > 0 ? -1 : '/admin/inicio');
+  const goBack = () => navigate(subscriptionReturnPath(), { replace: true });
 
   return <button type="button" className="subscription-expired__home" onClick={goBack}>
-    <ArrowLeft size={17} strokeWidth={1.8} aria-hidden="true" /> Volver
+    <X size={17} strokeWidth={1.8} aria-hidden="true" /> Cerrar
   </button>;
 }
 
@@ -95,7 +112,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
 
   useEffect(() => {
     if (cardRef.current) cardRef.current.scrollTop = 0;
-  }, [order]);
+  }, [order, cancelOpen]);
 
   useEffect(() => {
     if (!admin) return;
@@ -408,19 +425,20 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
   const needsRecovery = Boolean(billing?.liveSubscriptionStatus && (billing.state === 'EXPIRED' || billing.inGrace));
   const paidUntilLabel = billing?.paidUntil ? new Date(billing.paidUntil).toLocaleDateString('es-AR') : '';
   const showingChange = change && !viewPlans;
+  const cancelling = cancelOpen && !order && !showingChange && activePaid && Boolean(billing?.liveSubscriptionStatus);
   // Una compra con tarjeta reciente sin confirmar puede estar cobrada: se avisa antes de que pague de nuevo.
   const recentCardOrder = catalog?.order?.method === 'CARD' && catalog.order.status === 'PENDING'
     && Date.now() - Date.parse(catalog.order.createdAt) < 24 * 60 * 60 * 1000;
 
   return <div className="subscription-expired">
-    <section ref={cardRef} tabIndex={-1} className={`subscription-expired__card${order || showingChange ? ' subscription-expired__card--payment' : ''}`} role="dialog" aria-modal="true" aria-labelledby="subscription-expired-title" aria-describedby="subscription-expired-description">
+    <section ref={cardRef} tabIndex={-1} className={`subscription-expired__card${order || showingChange ? ' subscription-expired__card--payment' : ''}${cancelling ? ' subscription-expired__card--narrow' : ''}`} role="dialog" aria-modal="true" aria-labelledby="subscription-expired-title" aria-describedby="subscription-expired-description">
       <div className="subscription-expired__header">
         {plansPage && <SubscriptionBackButton />}
         <div className="subscription-expired__brand"><img className="subscription-expired__logo subscription-expired__logo--light" src={gymhourLogo} alt="Gymhour" /><img className="subscription-expired__logo subscription-expired__logo--dark" src={gymhourLogoDark} alt="" aria-hidden="true" /></div>
       </div>
-      <h1 id="subscription-expired-title">{confirmed ? 'Pago confirmado' : admin ? showingChange ? 'Completá el cambio' : order ? 'Completá el pago' : 'Elegí tu plan' : 'Tu acceso está en pausa'}</h1>
+      <h1 id="subscription-expired-title">{confirmed ? 'Pago confirmado' : admin ? cancelling ? '¿Cancelar la suscripción?' : showingChange ? 'Completá el cambio' : order ? 'Completá el pago' : 'Elegí tu plan' : 'Tu acceso está en pausa'}</h1>
       <p id="subscription-expired-description">{confirmed ? `Tu plan ${plan?.tierLabel || ''} ya está activo.` : admin
-        ? showingChange ? change.amountArs === 0 ? 'Programá Esencial para el próximo vencimiento.' : 'Finalizá el ajuste para activar tu nuevo plan.'
+        ? cancelling ? `No se harán más débitos. Conservás el acceso hasta el ${paidUntilLabel}.` : showingChange ? change.amountArs === 0 ? 'Programá Esencial para el próximo vencimiento.' : 'Finalizá el ajuste para activar tu nuevo plan.'
           : order ? 'Finalizá el pago para activar tu plan.' : 'Encontrá el plan que acompaña a tu gimnasio, con las herramientas y la capacidad que necesitás hoy.'
         : `La suscripción de ${tenant?.name || 'tu gimnasio'} venció. Contactá al administrador para volver a usar Gymhour.`}</p>
       {admin && confirmed && <div className="subscription-checkout">
@@ -434,12 +452,12 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       </div>}
       {admin && !confirmed && <div className="subscription-checkout">
         {catalog?.offer?.kind === 'ENTERPRISE' ? <div className="subscription-checkout__active"><strong>Plan A medida</strong><span>Tu gimnasio tiene más de 200 socios activos. Armamos una propuesta con capacidad ilimitada, cobros automáticos con bancos como Macro y Galicia, e integraciones según tus necesidades.</span><a href={subscriptionLink(tenant)} target="_blank" rel="noopener noreferrer">Solicitar propuesta →</a></div> : <>
-          {!order && !showingChange && !activePaid && recentCardOrder && <div className="subscription-checkout__active" role="note">
+          {!order && !showingChange && !cancelling && !activePaid && recentCardOrder && <div className="subscription-checkout__active" role="note">
             <strong>¿Ya pagaste con tarjeta?</strong>
             <span>Si el pago se aprobó, no vuelvas a pagar: lo estamos revisando y te habilitamos el acceso. Si no llegaste a pagar, podés continuar.</span>
             <a href={subscriptionLink(tenant)} target="_blank" rel="noopener noreferrer">Escribinos si necesitás ayuda →</a>
           </div>}
-          {!order && !showingChange && needsRecovery && !replaceSubscription && <div className="subscription-checkout__active subscription-checkout__change">
+          {!order && !showingChange && !cancelling && needsRecovery && !replaceSubscription && <div className="subscription-checkout__active subscription-checkout__change">
             <strong>No pudimos confirmar el cobro de tu tarjeta</strong>
             <span>{billing.inGrace && billing.graceUntil
               ? `Conservás el acceso hasta el ${new Date(billing.graceUntil).toLocaleDateString('es-AR')}. Actualizá la tarjeta o pagá de otra forma para no perderlo.`
@@ -450,7 +468,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
               : <button type="button" className="subscription-checkout__primary" disabled={busy} onClick={requestCardLink}>{busy ? 'Preparando…' : 'Cambiar tarjeta'}</button>}
             <button type="button" className="subscription-checkout__back" onClick={() => { setReplaceSubscription(true); setError(''); }}>Pagar de otra forma</button>
           </div>}
-          {!order && !showingChange && (!needsRecovery || replaceSubscription) && catalog?.plans?.length > 0 && <>
+          {!order && !showingChange && !cancelling && (!needsRecovery || replaceSubscription) && catalog?.plans?.length > 0 && <>
             <div className="subscription-checkout__plans" role="group" aria-label="Plan de Gymhour">
               {catalog.plans.map(item => <button key={item.code} type="button"
                 className={`subscription-checkout__plan-card${selected === item.code ? ' selected' : ''}${catalog.billing?.state === 'PAID' && catalog.billing?.planCode === item.code ? ' subscription-checkout__plan-card--current' : ''}${item.tierCode === 'PRO' ? ' subscription-checkout__plan-card--pro' : ''}`}
@@ -510,18 +528,16 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
             <button className="subscription-checkout__primary" type="button" disabled={busy || !plan || (method === 'CARD' ? !plan.cardAvailable : !plan.transferAvailable)} onClick={startPayment}><LockKeyhole size={17} strokeWidth={1.8} aria-hidden="true" />{busy ? 'Preparando el pago…' : 'Continuar con la compra segura'}</button>
             </>}
           </>}
-          {!order && !showingChange && activePaid && billing.liveSubscriptionStatus && !cancelOpen && <button type="button" className="subscription-checkout__back" onClick={() => { setCancelOpen(true); setError(''); }}>Cancelar suscripción</button>}
-          {!order && !showingChange && activePaid && billing.liveSubscriptionStatus && cancelOpen && <div className="subscription-checkout__active subscription-checkout__change">
-            <strong>¿Cancelar la suscripción?</strong>
-            <span>No se harán más débitos. Conservás el acceso hasta el {paidUntilLabel}.</span>
+          {!order && !showingChange && !cancelling && activePaid && billing.liveSubscriptionStatus && <button type="button" className="subscription-checkout__back subscription-checkout__cancel-link" onClick={() => { setCancelOpen(true); setError(''); }}>Cancelar suscripción</button>}
+          {cancelling && <button className="subscription-checkout__back" type="button" disabled={busy} onClick={() => { setCancelOpen(false); setError(''); }}>← Volver a los planes</button>}
+          {cancelling && <div className="subscription-checkout__cancel">
             <label htmlFor="subscription-cancel-reason">Motivo</label>
-            <select id="subscription-cancel-reason" value={cancelReason} onChange={event => setCancelReason(event.target.value)}>
+            <select id="subscription-cancel-reason" value={cancelReason} disabled={busy} onChange={event => setCancelReason(event.target.value)}>
               {cancelReasons.map(reason => <option key={reason} value={reason}>{reason}</option>)}
             </select>
             <button type="button" className="subscription-checkout__primary" disabled={busy} onClick={cancelSubscription}>{busy ? 'Cancelando…' : 'Confirmar cancelación'}</button>
-            <button type="button" className="subscription-checkout__back" disabled={busy} onClick={() => setCancelOpen(false)}>Volver</button>
           </div>}
-          {!order && !showingChange && activePaid && billing.paymentMethod === 'CARD' && !billing.liveSubscriptionStatus
+          {!order && !showingChange && !cancelling && activePaid && billing.paymentMethod === 'CARD' && !billing.liveSubscriptionStatus
             && <div className="subscription-checkout__active"><strong>Tu suscripción está cancelada</strong><span>No se harán más débitos. Conservás el acceso hasta el {paidUntilLabel}.</span></div>}
           {showingChange && <button className="subscription-checkout__back" type="button" disabled={busy} onClick={() => { setViewPlans(true); setSelected(catalog?.billing?.planCode || change.toPlanCode); setError(''); }}>← Volver a los planes</button>}
           {showingChange && <div className="subscription-checkout__summary">
@@ -589,7 +605,6 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
         </>}
         {error && <p className="subscription-checkout__error" role="alert">{error}</p>}
         {!catalog && !error && <p>Cargando planes…</p>}
-        <a className="subscription-checkout__help" href={subscriptionLink(tenant)} target="_blank" rel="noopener noreferrer">Necesito ayuda</a>
       </div>}
     </section>
   </div>;

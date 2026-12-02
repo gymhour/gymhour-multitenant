@@ -53,14 +53,14 @@ import TenantSettings from './Pages/Admin/TenantSettings/TenantSettings';
 import AIAssistant from './Pages/Shared/AIAssistant/AIAssistant';
 import SupportWhatsAppButton from './Components/utils/SupportWhatsAppButton/SupportWhatsAppButton';
 import { useAuth } from './context/AuthContext';
-import SubscriptionExpired from './Components/SubscriptionExpired/SubscriptionExpired';
+import SubscriptionExpired, { rememberSubscriptionReturnPath } from './Components/SubscriptionExpired/SubscriptionExpired';
 import SubscriptionRenewalStatusBar, { PaymentIssueStatusBar, renewalDaysRemaining } from './Components/SubscriptionExpired/SubscriptionRenewalStatusBar';
 import TrialStatusBar from './Components/TrialStatusBar/TrialStatusBar';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 function App() {
   const { user, tenant } = useAuth();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const expired = tenant?.billing?.state === 'EXPIRED';
   // Tras pagar, el modal sigue abierto con la confirmación hasta que el admin lo cierra.
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
@@ -68,6 +68,8 @@ function App() {
   const handlePaid = useCallback(() => setPaymentConfirmed(true), []);
   const handlePaymentClosed = useCallback(() => setPaymentConfirmed(false), []);
   const appContentRef = useRef(null);
+  // Página a la que vuelve el botón "Volver" de la suscripción.
+  useEffect(() => { rememberSubscriptionReturnPath(`${pathname}${search}`); }, [pathname, search]);
   const appPath = /^\/(admin|entrenador|alumno)(\/|$)/.test(pathname);
   const reminderDays = renewalDaysRemaining(tenant?.billing);
   const showRenewalBar = Boolean(user?.role === 'ADMIN' && appPath && reminderDays !== null);
