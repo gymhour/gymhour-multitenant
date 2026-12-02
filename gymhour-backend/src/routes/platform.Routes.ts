@@ -37,6 +37,7 @@ platformRouter.post('/auth/logout', requirePlatformCsrf, safe(platformMethods.lo
 platformRouter.get('/dashboard', safe(platformMethods.dashboard));
 platformRouter.get('/tenants', safe(platformMethods.listTenants));
 platformRouter.get('/tenants/:id', safe(platformMethods.tenantDetail));
+platformRouter.get('/tenants/:id/trial-logins', safe(platformMethods.trialLogins));
 platformRouter.patch('/tenants/:id/billing', requirePlatformCsrf, safe(platformMethods.updateTenantBilling));
 platformRouter.get('/tenants/:id/billing-orders', safe(platformMethods.listTenantBillingOrders));
 platformRouter.post('/tenants/:id/subscription/cancel', requirePlatformCsrf, safe(platformMethods.cancelTenantSubscription));

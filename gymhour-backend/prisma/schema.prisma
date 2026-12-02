@@ -68,6 +68,7 @@ model Tenant {
   kiosks                  TenantKioskCredential[]
   media                   MediaAsset[]
   users                   User[]
+  trialLogins             TrialLogin[]
   plans                   Plan[]
   fees                    Cuota[]
   expenses                Gasto[]
@@ -463,6 +464,20 @@ model PlatformAuditLog {
   @@index([createdAt])
   @@index([targetTenantId, createdAt])
   @@index([action, outcome, createdAt])
+}
+
+model TrialLogin {
+  id          BigInt   @id @default(autoincrement())
+  tenantId    Int
+  userId      Int
+  userEmail   String   @db.VarChar(191)
+  userName    String?  @db.VarChar(191)
+  role        TenantRole
+  createdAt   DateTime @default(now())
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, userId, createdAt])
 }
 
 model TenantDeletionJob {

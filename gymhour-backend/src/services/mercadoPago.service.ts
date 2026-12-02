@@ -84,7 +84,10 @@ async function mpRequest(route: RouteName, options: { token?: string; param?: st
   if (response.ok) return data;
   // Nunca se incluyen tokens ni el cuerpo completo en el error.
   const detail = typeof data?.message === 'string' ? data.message.slice(0, 200) : undefined;
-  if (response.status === 401 || response.status === 403) throw new MercadoPagoError(response.status, 'MP_UNAUTHORIZED', detail);
+  // 401: el token no sirve (hay que reconectar). 403: el token sirve, pero no tiene acceso a ese recurso,
+  // por ejemplo un pago de otra cuenta. Un 403 no desconecta al gimnasio.
+  if (response.status === 401) throw new MercadoPagoError(response.status, 'MP_UNAUTHORIZED', detail);
+  if (response.status === 403) throw new MercadoPagoError(response.status, 'MP_FORBIDDEN', detail);
   if (response.status === 404) throw new MercadoPagoError(404, 'MP_NOT_FOUND', detail);
   if (response.status >= 500) throw new MercadoPagoError(503, 'MP_UNAVAILABLE', detail);
   throw new MercadoPagoError(400, data?.error === 'invalid_grant' ? 'MP_INVALID_GRANT' : 'MP_BAD_REQUEST', detail);

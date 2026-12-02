@@ -16,7 +16,7 @@ vi.mock('../src/services/email.service.js', () => ({ sendMercadoPagoReconnectEma
 
 import { MercadoPagoError } from '../src/services/mercadoPago.service.js';
 import {
-  completeConnection, connectionStatus, startConnection, tokenFor, withTenantToken,
+  completeConnection, connectionStatus, refreshAccount, startConnection, tokenFor, withTenantToken,
 } from '../src/services/mercadoPagoAccount.service.js';
 import { openSecret, parseEncryptionKey } from '../src/services/secretBox.service.js';
 
@@ -125,6 +125,40 @@ describe('token y renovación', () => {
     expect(openSecret(db.mercadoPagoAccount.rows[0].refreshTokenEnc, key())).toBe('TG-nuevo');
   });
 
+  it('dos procesos que renuevan a la vez usan el refresh token una sola vez y la conexión sigue andando', async () => {
+    db.mercadoPagoAccount.rows[0].tokenExpiresAt = new Date(Date.now() - 1000);
+    mp.refreshAccessToken.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return { accessToken: 'APP_USR-renovado', refreshToken: 'TG-nuevo', userId: '99', expiresIn: 100_000, liveMode: true, scope: '' };
+    });
+    const [first, second] = await Promise.all([tokenFor(7), tokenFor(7)]);
+    expect(mp.refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(first.accessToken).toBe('APP_USR-renovado');
+    expect(second.accessToken).toBe('APP_USR-renovado');
+    expect(db.mercadoPagoAccount.rows[0].status).toBe('CONNECTED');
+    expect(notify.notifyTenantAdmins).not.toHaveBeenCalled();
+  });
+
+  it('el cron no renueva si otro proceso ya lo hizo: usa el token vigente', async () => {
+    const stale = { ...db.mercadoPagoAccount.rows[0], tokenExpiresAt: new Date(Date.now() + 10 * 86_400_000) };
+    // Otro proceso renovó después de que el cron leyó la cuenta.
+    Object.assign(db.mercadoPagoAccount.rows[0], { lastRefreshAt: new Date(Date.now() + 1000) });
+    const result = await refreshAccount(stale);
+    expect(mp.refreshAccessToken).not.toHaveBeenCalled();
+    expect(result.status).toBe('CONNECTED');
+  });
+
+  it('un rechazo por un refresh token que ya renovó otro proceso no deja la conexión en ERROR', async () => {
+    const before = { ...db.mercadoPagoAccount.rows[0], tokenExpiresAt: new Date(Date.now() - 1000) };
+    mp.refreshAccessToken.mockImplementation(async () => {
+      // Mientras tanto otro proceso guardó un refresh token nuevo (por ejemplo, el gimnasio reconectó).
+      db.mercadoPagoAccount.rows[0].refreshTokenEnc = 'otro-refresh-token';
+      throw new MercadoPagoError(400, 'MP_INVALID_GRANT');
+    });
+    await expect(refreshAccount(before)).resolves.toMatchObject({ status: 'CONNECTED' });
+    expect(notify.notifyTenantAdmins).not.toHaveBeenCalled();
+  });
+
   it('si Mercado Pago rechaza la renovación, pide reconectar y avisa al admin una sola vez', async () => {
     db.mercadoPagoAccount.rows[0].tokenExpiresAt = new Date(Date.now() - 1000);
     mp.refreshAccessToken.mockRejectedValue(new MercadoPagoError(400, 'MP_INVALID_GRANT'));
@@ -139,6 +173,13 @@ describe('token y renovación', () => {
     await expect(withTenantToken(7, async () => { throw new MercadoPagoError(401, 'MP_UNAUTHORIZED'); }))
       .rejects.toMatchObject({ code: 'MP_RECONNECT_REQUIRED' });
     expect(db.mercadoPagoAccount.rows[0].status).toBe('ERROR');
+  });
+
+  it('un 403 por un recurso puntual no deja la conexión en ERROR', async () => {
+    await expect(withTenantToken(7, async () => { throw new MercadoPagoError(403, 'MP_FORBIDDEN'); }))
+      .rejects.toMatchObject({ code: 'MP_FORBIDDEN' });
+    expect(db.mercadoPagoAccount.rows[0].status).toBe('CONNECTED');
+    expect(notify.notifyTenantAdmins).not.toHaveBeenCalled();
   });
 
   it('sin conexión, no hay token', async () => {

@@ -114,11 +114,43 @@ export async function markAccountError(tenantId: number, message: string): Promi
   if (notify) notifyTenantAdmins(tenantId, email => sendMercadoPagoReconnectEmail(email, { reason: message }));
 }
 
+const REFRESH_WAIT_MS = 500;
+const REFRESH_WAIT_ATTEMPTS = 10;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Otro proceso (el cron, un aviso o un pedido) está renovando el token del mismo gimnasio. Mercado Pago
+// entrega un refresh token nuevo en cada renovación, así que usar el mismo dos veces fallaría y dejaría la
+// conexión en ERROR. Se espera su resultado: mientras el token guardado siga vigente, se usa ese.
+async function awaitConcurrentRefresh(account: MercadoPagoAccount): Promise<MercadoPagoAccount> {
+  for (let attempt = 0; attempt < REFRESH_WAIT_ATTEMPTS; attempt += 1) {
+    const current = await systemPrisma.mercadoPagoAccount.findUnique({ where: { tenantId: account.tenantId } });
+    if (!current || current.status === 'DISCONNECTED') throw new MercadoPagoError(409, 'MP_NOT_CONNECTED');
+    if (current.status === 'ERROR') throw new MercadoPagoError(409, 'MP_RECONNECT_REQUIRED');
+    const renewed = current.refreshTokenEnc !== account.refreshTokenEnc || current.accessTokenEnc !== account.accessTokenEnc;
+    const stillValid = !current.tokenExpiresAt || current.tokenExpiresAt.getTime() > Date.now() + 60_000;
+    if (renewed || stillValid) return current;
+    await sleep(REFRESH_WAIT_MS);
+  }
+  throw new MercadoPagoError(503, 'MP_UNAVAILABLE');
+}
+
 export async function refreshAccount(account: MercadoPagoAccount): Promise<MercadoPagoAccount> {
   if (!account.refreshTokenEnc) {
     await markAccountError(account.tenantId, 'La conexión con Mercado Pago venció. Volvé a conectarla.');
     throw new MercadoPagoError(409, 'MP_RECONNECT_REQUIRED');
   }
+  // Se reserva la renovación: solo un proceso usa este refresh token. Si otro ya la reservó (o ya renovó
+  // desde que se leyó la cuenta), se espera su resultado en vez de renovar de nuevo. La marca de la reserva
+  // siempre es posterior a la anterior, aunque caiga en el mismo milisegundo.
+  const claimedAt = new Date(Math.max(Date.now(), (account.lastRefreshAt?.getTime() ?? 0) + 1));
+  const claimed = await systemPrisma.mercadoPagoAccount.updateMany({
+    where: {
+      tenantId: account.tenantId, status: 'CONNECTED', refreshTokenEnc: account.refreshTokenEnc,
+      lastRefreshAt: account.lastRefreshAt,
+    },
+    data: { lastRefreshAt: claimedAt },
+  });
+  if (!claimed.count) return awaitConcurrentRefresh(account);
   try {
     const key = tokenKey();
     const tokens = await refreshAccessToken(openSecret(account.refreshTokenEnc, key));
@@ -132,7 +164,10 @@ export async function refreshAccount(account: MercadoPagoAccount): Promise<Merca
       lastError: null,
     } });
   } catch (error) {
-    if (error instanceof MercadoPagoError && ['MP_INVALID_GRANT', 'MP_UNAUTHORIZED', 'MP_BAD_REQUEST'].includes(error.code)) {
+    if (error instanceof MercadoPagoError && ['MP_INVALID_GRANT', 'MP_UNAUTHORIZED', 'MP_FORBIDDEN', 'MP_BAD_REQUEST'].includes(error.code)) {
+      // Si mientras tanto la cuenta se renovó o se reconectó, el rechazo es por el token viejo: no es un error.
+      const current = await systemPrisma.mercadoPagoAccount.findUnique({ where: { tenantId: account.tenantId } });
+      if (current?.status === 'CONNECTED' && current.refreshTokenEnc !== account.refreshTokenEnc) return current;
       await markAccountError(account.tenantId, 'Mercado Pago rechazó la renovación del acceso. Volvé a conectar la cuenta.');
       throw new MercadoPagoError(409, 'MP_RECONNECT_REQUIRED');
     }

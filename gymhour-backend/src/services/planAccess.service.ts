@@ -21,6 +21,19 @@ export function effectivePlanCode(planCode: string | null, scheduled: {
     ? scheduled.fromPlanCode : planCode;
 }
 
+// Una baja Pro → Esencial vale solo para el período en que se programó:
+// - mientras no llegó la renovación (su fin es el vencimiento actual), o
+// - si Rebill ya cobró Esencial, hasta el fin del período Pro que se pagó.
+// Una baja de un período anterior ya se aplicó en su renovación, aunque después el gimnasio haya vuelto a Pro.
+export function downgradeStillScheduled(
+  scheduled: { toPlanCode: string; periodEnd: Date } | null,
+  orderPlanCode: string | null, paidUntil: Date | null, now = new Date(),
+): boolean {
+  if (!scheduled) return false;
+  if (paidUntil && scheduled.periodEnd.getTime() === paidUntil.getTime()) return true;
+  return orderPlanCode === scheduled.toPlanCode && now < scheduled.periodEnd;
+}
+
 export async function tenantPlanAccess(tenantId: number) {
   const [tenant, order, [liveOrder]] = await Promise.all([
     systemPrisma.tenant.findUniqueOrThrow({ where: { id: tenantId } }),
@@ -28,11 +41,14 @@ export async function tenantPlanAccess(tenantId: number) {
     liveSubscriptionOrders(tenantId),
   ]);
   const billing = getBillingAccess(tenant);
-  const scheduled = order && await systemPrisma.tenantPlanChange.findFirst({ where: {
+  const latestDowngrade = order && await systemPrisma.tenantPlanChange.findFirst({ where: {
     tenantId, orderId: order.id, amountArs: 0,
     OR: [{ status: 'APPLIED' }, { status: 'FAILED', rebillRefundId: 'CANCELLING_DOWNGRADE' }],
     fromPlanCode: 'PRO_MONTHLY', toPlanCode: 'ESSENTIAL_MONTHLY',
   }, orderBy: { createdAt: 'desc' } });
+  const scheduled = latestDowngrade
+    && downgradeStillScheduled(latestDowngrade, order?.planCode ?? null, tenant.paidUntil, billing.serverNow)
+    ? latestDowngrade : null;
   const planCode = effectivePlanCode(order?.planCode ?? null, scheduled, billing.serverNow);
   const tierCode = tierCodeFromPlanCode(planCode) ?? (billing.state === 'PAID' ? 'LEGACY' : null);
   return { ...billing, tierCode, planCode, paymentMethod: order?.method ?? null,

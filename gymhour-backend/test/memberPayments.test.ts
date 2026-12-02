@@ -142,6 +142,51 @@ describe('aplicación de pagos', () => {
     expect(cuota(10).referenciaPago).toBe('1001');
   });
 
+  it('dos avisos simultáneos del mismo pago lo aplican una vez y no lo marcan como duplicado', async () => {
+    const ref = await start();
+    // payment.created y payment.updated, o el aviso y la vuelta del socio, procesados a la vez.
+    const results = await Promise.all([
+      applyPaymentUpdate(7, account, payment({ externalReference: ref })),
+      applyPaymentUpdate(7, account, payment({ externalReference: ref })),
+    ]);
+    expect(results.sort()).toEqual(['APLICADO', 'YA_REGISTRADO']);
+    expect(attemptOf(ref)).toMatchObject({ status: 'APROBADO', mpPaymentId: '1001', lockKey: null });
+    expect(attemptOf(ref).reviewNote ?? null).toBeNull();
+    expect(cuota(10)).toMatchObject({ pagada: true, referenciaPago: '1001' });
+    expect(await listAlerts(7)).toEqual([]);
+  });
+
+  it('dos pagos distintos aprobados a la vez: el segundo queda aparte como duplicado sin pisar al primero', async () => {
+    const ref = await start();
+    const results = await Promise.all([
+      applyPaymentUpdate(7, account, payment({ externalReference: ref })),
+      applyPaymentUpdate(7, account, payment({ id: '1003', externalReference: ref })),
+    ]);
+    expect(results.sort()).toEqual(['APLICADO', 'DUPLICADO']);
+    const paidWith = cuota(10).referenciaPago;
+    const other = paidWith === '1001' ? '1003' : '1001';
+    expect(attemptOf(ref)).toMatchObject({ status: 'APROBADO', mpPaymentId: paidWith });
+    expect(db.cuotaPago.rows.find((row: any) => row.mpPaymentId === other)).toMatchObject({ status: 'DUPLICADO', ID_Cuota: 10 });
+  });
+
+  it('si se devuelve un pago que quedó marcado como duplicado pero saldó la cuota, la cuota vuelve a impaga', async () => {
+    const ref = await start();
+    await applyPaymentUpdate(7, account, payment({ externalReference: ref }));
+    // Estado que dejaban las versiones anteriores con dos avisos simultáneos.
+    Object.assign(attemptOf(ref), { status: 'DUPLICADO', reviewNote: 'La cuota ya estaba pagada cuando se aprobó este pago.' });
+    expect(await applyPaymentUpdate(7, account, payment({ externalReference: ref, status: 'refunded' }))).toBe('DEVUELTO');
+    expect(cuota(10)).toMatchObject({ pagada: false, referenciaPago: null });
+    expect(attemptOf(ref)).toMatchObject({ status: 'DEVUELTO', reviewedAt: null });
+  });
+
+  it('si se devuelve un duplicado de verdad, la cuota sigue pagada con el pago bueno', async () => {
+    const ref = await start();
+    await applyPaymentUpdate(7, account, payment({ externalReference: ref }));
+    await applyPaymentUpdate(7, account, payment({ id: '1003', externalReference: ref }));
+    expect(await applyPaymentUpdate(7, account, payment({ id: '1003', externalReference: ref, status: 'refunded' }))).toBe('SIN_CAMBIOS');
+    expect(cuota(10)).toMatchObject({ pagada: true, referenciaPago: '1001' });
+  });
+
   it('si el admin ya la había pagado, el pago aprobado queda como duplicado', async () => {
     const ref = await start();
     Object.assign(cuota(10), { pagada: true, formaPago: 'Efectivo' });

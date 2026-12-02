@@ -7,7 +7,7 @@ const db = vi.hoisted(() => {
     tenantPlanChange: { findFirst: vi.fn() },
     rebillWebhookEvent: { findUnique: vi.fn(), create: vi.fn() },
     rebillProcessedPayment: { findUnique: vi.fn(), create: vi.fn() },
-    rebillUnlinkedPayment: { upsert: vi.fn(), updateMany: vi.fn() },
+    rebillUnlinkedPayment: { upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
     user: { findFirst: vi.fn() },
   };
   client.$transaction = vi.fn((fn: (tx: unknown) => unknown) => fn(client));
@@ -157,6 +157,59 @@ describe('transferencia sin ID de pago en el navegador', () => {
     expect(db.tenantBillingOrder.updateMany).not.toHaveBeenCalled();
   });
 
+  describe('con una transferencia guardada que no se acreditó', () => {
+    const stored = { ...transferOrder, rebillPaymentId: 'test_pay_old' };
+    const payment = (id: string, status: string) => ({
+      id, status, amount: 49999, currency: 'ARS', orderId: 'order_t', subscriptionId: null,
+      customerEmail: 'admin@example.com', createdAt: new Date('2026-11-04T00:19:30.000Z'),
+    });
+    beforeEach(() => {
+      db.tenantBillingOrder.findFirst.mockResolvedValue(stored);
+      db.tenantBillingOrder.updateMany.mockResolvedValue({ count: 1 });
+      db.tenant.updateMany.mockResolvedValue({ count: 1 });
+      db.user.findFirst.mockResolvedValue({ ID_Usuario: 1 });
+    });
+
+    it('si venció o se rechazó, libera la orden y pide generar otra en lugar de responder pendiente', async () => {
+      rebill.findRebillPaymentIdByMetadata.mockResolvedValue('test_pay_old');
+      rebill.fetchRebillPayment.mockResolvedValue(payment('test_pay_old', 'expired'));
+      const res = await confirm();
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'TRANSFER_NOT_COMPLETED' }));
+      expect(db.tenantBillingOrder.updateMany).toHaveBeenCalledWith({
+        where: { id: 'order_t', method: 'TRANSFER', status: 'PENDING', rebillPaymentId: 'test_pay_old' }, data: { rebillPaymentId: null },
+      });
+    });
+
+    it('si el admin pagó otra transferencia de la misma orden, acredita esa', async () => {
+      rebill.findRebillPaymentIdByMetadata.mockResolvedValue('test_pay_new');
+      rebill.fetchRebillPayment.mockImplementation(async (id: string) => payment(id, id === 'test_pay_new' ? 'approved' : 'pending'));
+      const res = await confirm();
+      expect(db.tenantBillingOrder.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: 'PAID', rebillPaymentId: 'test_pay_new' }),
+      }));
+      expect(res.json).toHaveBeenCalledWith({ paidUntil: new Date('2026-12-04T00:19:30.000Z') });
+    });
+
+    it('si sigue pendiente, sigue esperando', async () => {
+      rebill.findRebillPaymentIdByMetadata.mockResolvedValue('test_pay_old');
+      rebill.fetchRebillPayment.mockResolvedValue(payment('test_pay_old', 'pending'));
+      const res = await confirm();
+      expect(res.status).toHaveBeenCalledWith(202);
+    });
+
+    it('el aviso de Rebill de una transferencia rechazada libera la orden', async () => {
+      rebill.fetchRebillPayment.mockResolvedValue(payment('test_pay_old', 'rejected'));
+      const res = response();
+      await rebillWebhook({ rawBody: Buffer.from('{}'), headers: { 'x-rebill-signature': 'firma' },
+        body: { webhook: { event: 'payment.updated', logId: 'we_log_t' }, data: { id: 'test_pay_old' } } } as any, res);
+      expect(db.tenantBillingOrder.updateMany).toHaveBeenCalledWith({
+        where: { id: 'order_t', method: 'TRANSFER', status: 'PENDING', rebillPaymentId: 'test_pay_old' }, data: { rebillPaymentId: null },
+      });
+      expect(res.status).toHaveBeenCalledWith(204);
+    });
+  });
+
   it('si Rebill no responde, avisa sin marcar nada', async () => {
     rebill.findRebillPaymentIdByMetadata.mockRejectedValue(new Error('REBILL_LOOKUP_500'));
     const res = await confirm();
@@ -205,7 +258,8 @@ describe('webhook de Rebill', () => {
   });
 
   const renewalOrder = {
-    id: 'order_1', tenantId: 7, status: 'PAID', planCode: 'ESSENTIAL_MONTHLY', amountArs: 49999, months: 1, rebillPaymentId: 'pay_first',
+    id: 'order_1', tenantId: 7, method: 'CARD', status: 'PAID', planCode: 'ESSENTIAL_MONTHLY', amountArs: 49999, months: 1,
+    rebillPaymentId: 'pay_first', rebillSubscriptionId: 'test_sub_1',
   };
   const renewal = { payment: { id: 'test_pay_2' }, subscriptionId: 'test_sub_1' };
 
@@ -226,6 +280,7 @@ describe('webhook de Rebill', () => {
     db.tenantBillingOrder.findUnique.mockResolvedValue(renewalOrder);
     db.tenantPlanChange.findFirst.mockResolvedValue(null);
     db.rebillProcessedPayment.findUnique.mockResolvedValue(null);
+    db.tenant.findUnique.mockResolvedValue({ paidUntil: new Date('2026-11-10T12:00:00.000Z') });
     db.tenant.findUniqueOrThrow.mockResolvedValue({ id: 7, paidUntil: new Date('2026-11-10T12:00:00.000Z') });
     rebill.fetchRebillPayment.mockResolvedValue({ id: 'test_pay_2', status: 'approved', amount: 49999, currency: 'ARS', subscriptionId: 'test_sub_1', createdAt });
     rebill.fetchRebillSubscription.mockResolvedValue({ id: 'test_sub_1' });
@@ -237,6 +292,91 @@ describe('webhook de Rebill', () => {
     } });
     expect(res.status).toHaveBeenCalledWith(204);
     expect(notify.notifyRenewal).toHaveBeenCalledWith(7, new Date('2026-12-10T15:00:00.000Z'));
+  });
+
+  describe('renovaciones que antes se perdían', () => {
+    const createdAt = new Date('2026-11-10T15:00:00.000Z');
+    const approved = { id: 'test_pay_2', status: 'approved', amount: 49999, currency: 'ARS', subscriptionId: 'test_sub_1', createdAt };
+    beforeEach(() => {
+      db.tenantBillingOrder.findUnique.mockResolvedValue(renewalOrder);
+      db.tenantPlanChange.findFirst.mockResolvedValue(null);
+      db.rebillProcessedPayment.findUnique.mockResolvedValue(null);
+      db.rebillProcessedPayment.create.mockResolvedValue({});
+      db.tenant.findUnique.mockResolvedValue({ paidUntil: new Date('2026-11-10T12:00:00.000Z') });
+      db.tenant.findUniqueOrThrow.mockResolvedValue({ id: 7, paidUntil: new Date('2026-11-10T12:00:00.000Z') });
+      rebill.fetchRebillSubscription.mockResolvedValue({ id: 'test_sub_1' });
+      rebill.rebillSubscriptionMatchesOrder.mockReturnValue(true);
+    });
+
+    it('un cobro creado pendiente no se rechaza: se registra el aviso y se acredita con payment.updated', async () => {
+      rebill.fetchRebillPayment.mockResolvedValue({ ...approved, status: 'pending' });
+      const pending = response();
+      await rebillWebhook(webhook('payment.created', renewal), pending);
+      expect(pending.status).toHaveBeenCalledWith(204);
+      expect(db.tenant.update).not.toHaveBeenCalled();
+      expect(db.rebillWebhookEvent.create).toHaveBeenCalled();
+
+      rebill.fetchRebillPayment.mockResolvedValue(approved);
+      const updated = response();
+      await rebillWebhook({ ...webhook('payment.updated', renewal), body: { webhook: { event: 'payment.updated', logId: 'we_log_2' }, data: renewal } }, updated);
+      expect(updated.status).toHaveBeenCalledWith(204);
+      expect(db.tenant.update).toHaveBeenCalledWith({ where: { id: 7 }, data: expect.objectContaining({
+        paidUntil: new Date('2026-12-10T15:00:00.000Z'),
+      }) });
+      expect(notify.notifyRenewal).toHaveBeenCalledWith(7, new Date('2026-12-10T15:00:00.000Z'));
+    });
+
+    it('toma la suscripción del pago que devuelve Rebill aunque el aviso no la traiga', async () => {
+      rebill.fetchRebillPayment.mockResolvedValue(approved);
+      const res = response();
+      await rebillWebhook(webhook('payment.updated', { id: 'test_pay_2' }), res);
+      expect(db.tenantBillingOrder.findUnique).toHaveBeenCalledWith({ where: { rebillSubscriptionId: 'test_sub_1' } });
+      expect(db.tenant.update).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(204);
+    });
+
+    it('una baja a Esencial de un período anterior no cambia lo que se espera de la renovación', async () => {
+      const oldEnd = new Date('2026-09-10T12:00:00.000Z');
+      const proOrder = { ...renewalOrder, planCode: 'PRO_MONTHLY', amountArs: 99999 };
+      db.tenantBillingOrder.findUnique.mockResolvedValue(proOrder);
+      // La baja vieja solo aparece si se la busca por su período.
+      db.tenantPlanChange.findFirst.mockImplementation(async ({ where }: any) => (
+        where.periodEnd?.getTime() === oldEnd.getTime()
+          ? { id: 'old_downgrade', fromPlanCode: 'PRO_MONTHLY', toPlanCode: 'ESSENTIAL_MONTHLY', periodEnd: oldEnd, status: 'APPLIED' }
+          : null));
+      rebill.rebillSubscriptionMatchesOrder.mockImplementation((_subscription: unknown, order: any) => order.planCode === 'PRO_MONTHLY');
+      rebill.fetchRebillPayment.mockResolvedValue({ ...approved, amount: 99999 });
+      const res = response();
+      await rebillWebhook(webhook('payment.created', renewal), res);
+      expect(res.status).toHaveBeenCalledWith(204);
+      expect(db.tenantPlanChange.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ periodEnd: new Date('2026-11-10T12:00:00.000Z') }),
+      }));
+      expect(db.tenant.update).toHaveBeenCalled();
+      expect(db.tenantBillingOrder.update).toHaveBeenCalledWith({ where: { id: 'order_1' }, data: expect.not.objectContaining({ planCode: 'ESSENTIAL_MONTHLY' }) });
+      db.tenantPlanChange.findFirst.mockReset();
+      rebill.rebillSubscriptionMatchesOrder.mockReset();
+    });
+
+    it('si el pago ya lo acreditó la conciliación al mismo tiempo, no extiende el acceso dos veces', async () => {
+      rebill.fetchRebillPayment.mockResolvedValue(approved);
+      db.rebillProcessedPayment.create.mockRejectedValue(Object.assign(new Error('Unique'), { code: 'P2002' }));
+      const res = response();
+      await rebillWebhook(webhook('payment.created', renewal), res);
+      expect(res.status).toHaveBeenCalledWith(204);
+      expect(db.tenant.update).not.toHaveBeenCalled();
+      expect(notify.notifyRenewal).not.toHaveBeenCalled();
+      expect(db.rebillWebhookEvent.create).toHaveBeenCalled();
+    });
+
+    it('una renovación que no coincide con la orden responde 409 y no registra el aviso', async () => {
+      rebill.fetchRebillPayment.mockResolvedValue({ ...approved, amount: 1 });
+      const res = response();
+      await rebillWebhook(webhook('payment.created', renewal), res);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(db.tenant.update).not.toHaveBeenCalled();
+      expect(db.rebillWebhookEvent.create).not.toHaveBeenCalled();
+    });
   });
 
   it('avisa el cobro rechazado una sola vez por período', async () => {

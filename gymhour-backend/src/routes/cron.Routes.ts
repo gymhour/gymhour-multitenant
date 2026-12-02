@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import { runAllTenantNightlyTasks, runAllTenantReminderTasks } from '../services/tenantJobs.service.js';
 import { runMercadoPagoMaintenance } from '../services/mercadoPagoMaintenance.service.js';
+import { runRebillMaintenance } from '../services/rebillMaintenance.service.js';
 import { retryPendingTenantDeletions } from '../services/tenantDeletion.service.js';
 import { cleanupExpiredPlatformAuth } from '../services/platformSecurity.service.js';
 
@@ -25,10 +26,12 @@ const requireCronSecret = (req: Request, res: Response): boolean => {
 cronRouter.get("/nightly", async (req: Request, res: Response) => {
   if (!requireCronSecret(req, res)) return;
   try {
+    // Pagos de Rebill que no llegaron por aviso: primero, para que un gimnasio que pagó no se saltee por vencido.
+    const rebill = await runRebillMaintenance();
     const tenants = await runAllTenantNightlyTasks();
     // Cobros con Mercado Pago: corre para todos los gimnasios conectados, también los bloqueados.
     const mercadoPago = await runMercadoPagoMaintenance();
-    res.status(200).json({ ok: true, tenants, mercadoPago });
+    res.status(200).json({ ok: true, rebill, tenants, mercadoPago });
   } catch (e: any) {
     console.error("[cron/nightly] error:", e);
     res.status(500).json({ ok: false, error: e?.message ?? String(e) });

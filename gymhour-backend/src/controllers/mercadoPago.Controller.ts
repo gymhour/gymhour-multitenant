@@ -196,12 +196,18 @@ export async function mercadoPagoWebhook(req: Request, res: Response): Promise<v
   if (!queryDataId && typeof req.query.topic === 'string') { res.status(200).end(); return; }
 
   // En el texto firmado, el id es el data.id de la URL.
+  const secret = process.env.MP_WEBHOOK_SECRET ?? '';
   const signature = verifyWebhookSignature({
     signature: req.headers['x-signature'], requestId: req.headers['x-request-id'],
-    dataId: queryDataId, secret: process.env.MP_WEBHOOK_SECRET ?? '',
+    dataId: queryDataId, secret,
   });
-  if (signature === 'invalid') {
-    console.error('[mercadopago] aviso con firma inválida', { topic, resourceId });
+  // Mercado Pago firma todos los avisos con formato Webhooks. Uno sin firma no se procesa: aunque nunca se
+  // confía en el cuerpo, haría consultar a Mercado Pago con el token de un gimnasio a pedido de cualquiera.
+  // Sin MP_WEBHOOK_SECRET solo se aceptan fuera de producción, para probar en local.
+  const unsignedAllowed = !secret && process.env.NODE_ENV !== 'production';
+  if (signature === 'invalid' || (signature === 'missing' && !unsignedAllowed)) {
+    console.error(signature === 'invalid' ? '[mercadopago] aviso con firma inválida' : '[mercadopago] aviso sin firma o sin MP_WEBHOOK_SECRET',
+      { topic, resourceId });
     res.status(401).end();
     return;
   }

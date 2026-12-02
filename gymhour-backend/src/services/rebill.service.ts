@@ -115,16 +115,32 @@ export async function fetchRebillPayment(id: string): Promise<RebillPayment> {
   };
 }
 
+// Los pagos más recientes de un cliente, buscados por su email.
+async function searchPaymentRecords(email: string): Promise<any[]> {
+  const body = await rebillRequest('payments/search', 'POST', {
+    search: email, pagination: { limit: 20, offset: 0, sort: 'created_at', order: 'DESC' },
+  });
+  return Array.isArray(body.records) ? body.records : [];
+}
+
 // Con transferencia, el checkout avisa al generar el QR, sin el ID del pago: se busca por la orden o el cambio de plan.
 export async function findRebillPaymentIdByMetadata(
   key: 'gymhourOrderId' | 'gymhourPlanChangeId', value: string, email: string,
 ): Promise<string | null> {
-  const body = await rebillRequest('payments/search', 'POST', {
-    search: email, pagination: { limit: 20, offset: 0, sort: 'created_at', order: 'DESC' },
-  });
-  const matches = (body.records ?? []).filter((item: any) => item?.metadata?.[key] === value);
+  const matches = (await searchPaymentRecords(email)).filter((item: any) => item?.metadata?.[key] === value);
   const payment = matches.find((item: any) => item.status === 'approved') ?? matches[0];
   return /^(test_)?pay_[\w-]+$/.test(String(payment?.id ?? '')) ? String(payment.id) : null;
+}
+
+// IDs de los pagos recientes de un cliente, para la conciliación diaria. La búsqueda es por texto: puede
+// traer pagos de otros clientes o de otras suscripciones. Quien la usa vuelve a consultar cada pago.
+export async function searchRebillPaymentIds(email: string): Promise<Array<{ id: string; subscriptionId: string | null }>> {
+  return (await searchPaymentRecords(email))
+    .filter((item: any) => /^(test_)?pay_[\w-]+$/.test(String(item?.id ?? '')))
+    .map((item: any) => {
+      const subscriptionId = item.subscriptionId ?? item.subscription?.id;
+      return { id: String(item.id), subscriptionId: typeof subscriptionId === 'string' ? subscriptionId : null };
+    });
 }
 
 export async function fetchRebillSubscription(id: string) {

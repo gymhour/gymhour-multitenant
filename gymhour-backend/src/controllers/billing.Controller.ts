@@ -1,12 +1,16 @@
 import type { Request, Response } from 'express';
 import { systemPrisma } from '../models/Prisma.js';
-import { BILLING_CATALOG, BILLING_TIERS, billingOfferForActiveStudentCount, paidUntilFromPurchase } from '../services/billingCatalog.service.js';
-import { fetchRebillPayment, fetchRebillSubscription, findOrCreateRebillPlan, findRebillPaymentIdByMetadata, rebillSubscriptionMatchesOrder, validRebillSignature } from '../services/rebill.service.js';
+import { BILLING_CATALOG, BILLING_TIERS, billingOfferForActiveStudentCount } from '../services/billingCatalog.service.js';
+import { fetchRebillPayment, fetchRebillSubscription, findOrCreateRebillPlan, findRebillPaymentIdByMetadata, validRebillSignature, type RebillPayment } from '../services/rebill.service.js';
+import {
+  TRANSFER_FAILED_STATUSES, creditTransferOrder, payerIsTenantAdmin, processRenewalPayment, releaseFailedTransfer,
+  transferPaymentBelongsToOrder,
+} from '../services/rebillPayments.service.js';
+import { recordUnlinkedPayment, resolveUnlinkedSubscription, type OrphanResult } from '../services/rebillOrphans.service.js';
 import { tenantBillingTier } from '../services/tenantBilling.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
-import { cardGraceUntil } from '../services/billing.service.js';
 import { activateCardOrder, cardPaymentMatchesOrder } from '../services/cardOrder.service.js';
-import { notifyPaymentFailed, notifyPurchaseConfirmed, notifyRenewal, notifySubscriptionPaused } from '../services/billingNotifications.service.js';
+import { notifyPurchaseConfirmed, notifySubscriptionPaused } from '../services/billingNotifications.service.js';
 import { cancelTenantSubscriptions, collectAfterCardUpdate, liveSubscriptionOrders } from '../services/tenantSubscription.service.js';
 import { confirmPaidPlanChangePayment } from './billingChange.Controller.js';
 
@@ -93,6 +97,23 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
   res.status(pending ? 200 : 201).json({ order, planId });
 }
 
+// El navegador confirma una suscripción que no se puede vincular a esta orden. Si Rebill la cobró, se guarda
+// como pago sin vincular y se resuelve: se vincula sola a la orden que le corresponde, se cancela si sobra
+// (el gimnasio ya tenía otra vigente) o queda para el backoffice. Así nunca queda cobrando sin dar acceso.
+async function settleUnconfirmedSubscription(payment: RebillPayment, subscriptionId: string): Promise<OrphanResult> {
+  if (payment.status !== 'approved' || payment.subscriptionId !== subscriptionId) return 'NOTHING';
+  if (await systemPrisma.tenantBillingOrder.findUnique({ where: { rebillSubscriptionId: subscriptionId } })) return 'NOTHING';
+  await recordUnlinkedPayment(payment, subscriptionId);
+  try {
+    return await resolveUnlinkedSubscription(subscriptionId);
+  } catch (error) {
+    console.error('[billing/confirm-card] suscripción sin vincular', subscriptionId, error);
+    return 'NEEDS_REVIEW';
+  }
+}
+
+const DUPLICATE_MESSAGE = 'Tu suscripción ya estaba activa, así que cancelamos la repetida para que no se vuelva a cobrar. Escribinos para devolverte ese cobro.';
+
 export async function confirmCard(req: Request, res: Response): Promise<void> {
   const order = await systemPrisma.tenantBillingOrder.findFirst({ where: {
     id: req.params.id, tenantId: req.user!.tenantId, method: 'CARD',
@@ -106,13 +127,34 @@ export async function confirmCard(req: Request, res: Response): Promise<void> {
   if (order.status === 'PAID' && order.rebillPaymentId === paymentId && order.rebillSubscriptionId === subscriptionId) {
     res.json({ paidUntil: order.paidUntil }); return;
   }
-  if (order.status !== 'PENDING') { res.status(409).json({ message: 'Esta solicitud ya fue procesada.' }); return; }
+  if (order.status !== 'PENDING') {
+    // La compra ya se confirmó con otra suscripción: si el admin volvió a pagar, la segunda sobra.
+    if (order.status === 'PAID' && order.rebillSubscriptionId !== subscriptionId
+      && await settleUnconfirmedSubscription(await fetchRebillPayment(paymentId), subscriptionId) === 'DUPLICATE_CANCELLED') {
+      res.status(409).json({ code: 'DUPLICATE_SUBSCRIPTION', message: DUPLICATE_MESSAGE }); return;
+    }
+    res.status(409).json({ message: 'Esta solicitud ya fue procesada.' }); return;
+  }
   const [payment, subscription] = await Promise.all([
     fetchRebillPayment(paymentId), fetchRebillSubscription(subscriptionId),
   ]);
+  // El pago lo tiene que haber hecho un admin del gimnasio: quien confirma u otro admin.
+  const payerIsAdmin = payment.customerEmail === req.user!.email.toLowerCase()
+    || await payerIsTenantAdmin(order.tenantId, payment.customerEmail);
   if (payment.id !== paymentId || subscription.id !== subscriptionId
-    || !cardPaymentMatchesOrder(order, payment, subscription)
-    || payment.customerEmail !== req.user!.email.toLowerCase()) {
+    || !cardPaymentMatchesOrder(order, payment, subscription) || !payerIsAdmin) {
+    const outcome = payment.id === paymentId ? await settleUnconfirmedSubscription(payment, subscriptionId) : 'NOTHING';
+    if (outcome === 'LINKED') {
+      // Le correspondía otra compra pendiente del gimnasio: quedó vinculada a esa.
+      const tenant = await systemPrisma.tenant.findUnique({ where: { id: order.tenantId }, select: { paidUntil: true } });
+      res.json({ paidUntil: tenant?.paidUntil ?? null }); return;
+    }
+    if (outcome === 'DUPLICATE_CANCELLED') { res.status(409).json({ code: 'DUPLICATE_SUBSCRIPTION', message: DUPLICATE_MESSAGE }); return; }
+    if (outcome === 'NEEDS_REVIEW') {
+      res.status(409).json({ code: 'PAYMENT_NEEDS_REVIEW',
+        message: 'Rebill cobró el pago, pero no pudimos asociarlo a tu compra (por ejemplo, se usó otro email). No vuelvas a pagar: lo revisamos y habilitamos tu acceso.' });
+      return;
+    }
     res.status(409).json({ message: 'Rebill no confirmó este pago para el plan y la cuenta seleccionados.' }); return;
   }
   const { activated, paidUntil } = await systemPrisma.$transaction(tx => activateCardOrder(tx, order, payment, subscription));
@@ -144,44 +186,52 @@ export async function confirmTransfer(req: Request, res: Response): Promise<void
     res.status(409).json({ message: 'Esta solicitud ya fue procesada.' }); return;
   }
   const payment = await fetchRebillPayment(paymentId);
-  if (payment.id !== paymentId || payment.amount !== order.amountArs || payment.currency !== 'ARS'
-    || payment.orderId !== order.id || payment.subscriptionId
-    || payment.customerEmail !== req.user!.email.toLowerCase()
-    || !Number.isFinite(payment.createdAt.getTime())) {
+  if (payment.id !== paymentId || !transferPaymentBelongsToOrder(order, payment)
+    || payment.customerEmail !== req.user!.email.toLowerCase()) {
     res.status(409).json({ message: 'Rebill no confirmó este pago para la cuenta y el período seleccionados.' }); return;
   }
+  let credited = payment;
   if (payment.status !== 'approved') {
-    await systemPrisma.tenantBillingOrder.updateMany({ where: { id: order.id, status: 'PENDING', rebillPaymentId: null },
-      data: { rebillPaymentId: paymentId } });
-    res.status(202).json({ status: 'PENDING', message: 'La transferencia sigue pendiente de acreditación en Rebill.' }); return;
+    // El admin puede haber generado otra transferencia para la misma orden y pagado esa.
+    const approvedId = await findRebillPaymentIdByMetadata('gymhourOrderId', order.id, req.user!.email.toLowerCase()).catch(() => null);
+    const other = approvedId && approvedId !== paymentId ? await fetchRebillPayment(approvedId) : null;
+    if (other?.id === approvedId && other.status === 'approved' && transferPaymentBelongsToOrder(order, other)
+      && await payerIsTenantAdmin(order.tenantId, other.customerEmail)) {
+      credited = other;
+    } else if (TRANSFER_FAILED_STATUSES.has(payment.status)) {
+      // Venció o se rechazó: se libera la orden para que el admin genere una transferencia nueva.
+      await releaseFailedTransfer(order.id, paymentId);
+      res.status(409).json({ code: 'TRANSFER_NOT_COMPLETED',
+        message: 'La transferencia no se completó en Rebill (venció o fue rechazada). Generá una nueva para pagar.' });
+      return;
+    } else {
+      await systemPrisma.tenantBillingOrder.updateMany({ where: { id: order.id, status: 'PENDING', rebillPaymentId: null },
+        data: { rebillPaymentId: paymentId } });
+      res.status(202).json({ status: 'PENDING', message: 'La transferencia sigue pendiente de acreditación en Rebill.' }); return;
+    }
   }
-  const paidUntil = paidUntilFromPurchase(payment.createdAt, order.months);
-  const credited = await systemPrisma.$transaction(async tx => {
-    const changed = await tx.tenantBillingOrder.updateMany({ where: { id: order.id, status: 'PENDING' }, data: {
-      status: 'PAID', rebillPaymentId: paymentId, currentPeriodStart: payment.createdAt,
-      paidAt: payment.createdAt, paidUntil,
-    } });
-    if (!changed.count) return false;
-    await tx.rebillProcessedPayment.create({ data: { paymentId } });
-    const tenant = await tx.tenant.updateMany({ where: { id: order.tenantId, billingCreditArs: { gte: order.creditUsedArs } },
-      data: { paidUntil, billingExempt: false, billingCreditArs: { decrement: order.creditUsedArs } } });
-    if (!tenant.count) throw new Error('BILLING_CREDIT_CHANGED');
-    return true;
-  });
-  if (credited) notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
-  res.json({ paidUntil });
+  const { paidUntil } = await creditTransferOrder(order, credited);
+  // Si el webhook o la conciliación la acreditaron justo antes, se informa el vencimiento que quedó.
+  const current = paidUntil ?? (await systemPrisma.tenantBillingOrder.findUnique({ where: { id: order.id } }))?.paidUntil ?? null;
+  res.json({ paidUntil: current });
 }
 
-// El primer pago con tarjeta se vincula solo si el navegador completa confirm-card.
-// Si no, el webhook lo guarda para que el backoffice lo vincule a mano.
-async function recordUnlinkedPayment(paymentId: string, subscriptionId: string): Promise<void> {
-  const payment = await fetchRebillPayment(paymentId);
-  if (payment.status !== 'approved' || (payment.subscriptionId && payment.subscriptionId !== subscriptionId)
-    || !Number.isFinite(payment.createdAt.getTime())) return;
-  await systemPrisma.rebillUnlinkedPayment.upsert({ where: { paymentId: payment.id }, update: {}, create: {
-    paymentId: payment.id, subscriptionId, customerEmail: payment.customerEmail,
-    amountArs: payment.amount, currency: payment.currency.slice(0, 10), paidAt: payment.createdAt,
-  } });
+// Una transferencia aprobada que avisa Rebill. Solo se acredita si es de una orden pendiente, con el
+// importe de la orden, y la pagó un admin de ese gimnasio.
+async function creditTransferFromWebhook(payment: RebillPayment): Promise<void> {
+  const order = payment.orderId ? await systemPrisma.tenantBillingOrder.findUnique({ where: { id: payment.orderId } }) : null;
+  if (!order || order.status !== 'PENDING' || !transferPaymentBelongsToOrder(order, payment)
+    || !(await payerIsTenantAdmin(order.tenantId, payment.customerEmail))) return;
+  await creditTransferOrder(order, payment);
+}
+
+async function recordWebhookEvent(logId: string, event: string): Promise<void> {
+  try {
+    await systemPrisma.rebillWebhookEvent.create({ data: { logId, event } });
+  } catch (error) {
+    // El mismo aviso procesado dos veces a la vez: ya quedó registrado.
+    if ((error as { code?: string } | null)?.code !== 'P2002') throw error;
+  }
 }
 
 export async function rebillWebhook(req: Request & { rawBody?: Buffer }, res: Response): Promise<void> {
@@ -194,7 +244,7 @@ export async function rebillWebhook(req: Request & { rawBody?: Buffer }, res: Re
     res.status(400).end(); return;
   }
   if (await systemPrisma.rebillWebhookEvent.findUnique({ where: { logId } })) { res.status(204).end(); return; }
-  const subscriptionId = req.body?.data?.subscriptionId;
+  const bodySubscriptionId = req.body?.data?.subscriptionId;
   const paymentId = req.body?.data?.payment?.id ?? req.body?.data?.id;
   if (event === 'subscription.updated' && typeof req.body?.data?.id === 'string') {
     const order = await systemPrisma.tenantBillingOrder.findUnique({ where: { rebillSubscriptionId: req.body.data.id } });
@@ -222,115 +272,35 @@ export async function rebillWebhook(req: Request & { rawBody?: Buffer }, res: Re
     }
     res.status(204).end(); return;
   }
-  if (['payment.created', 'payment.updated'].includes(event) && typeof paymentId === 'string' && !subscriptionId) {
-    const payment = await fetchRebillPayment(paymentId);
-    if (payment.status === 'approved' && payment.changeId && payment.customerEmail) {
-      await confirmPaidPlanChangePayment(payment.changeId, paymentId, payment.customerEmail);
-      await systemPrisma.rebillWebhookEvent.create({ data: { logId, event } });
-      res.status(204).end(); return;
-    }
-    if (payment.status === 'approved' && payment.orderId && !payment.subscriptionId) {
-      const order = await systemPrisma.tenantBillingOrder.findUnique({ where: { id: payment.orderId } });
-      const admin = order && payment.customerEmail ? await systemPrisma.user.findFirst({ where: {
-        tenantId: order.tenantId, role: 'ADMIN', email: payment.customerEmail,
-      } }) : null;
-      if (order?.method === 'TRANSFER' && order.status === 'PENDING' && admin
-        && (!order.rebillPaymentId || order.rebillPaymentId === paymentId)
-        && payment.id === paymentId && payment.amount === order.amountArs && payment.currency === 'ARS'
-        && Number.isFinite(payment.createdAt.getTime())) {
-        const paidUntil = paidUntilFromPurchase(payment.createdAt, order.months);
-        const credited = await systemPrisma.$transaction(async tx => {
-          if (await tx.rebillWebhookEvent.findUnique({ where: { logId } })) return false;
-          const changed = await tx.tenantBillingOrder.updateMany({ where: { id: order.id, status: 'PENDING' }, data: {
-            status: 'PAID', rebillPaymentId: paymentId, currentPeriodStart: payment.createdAt,
-            paidAt: payment.createdAt, paidUntil,
-          } });
-          if (changed.count) {
-            await tx.rebillProcessedPayment.create({ data: { paymentId } });
-            const tenant = await tx.tenant.updateMany({ where: { id: order.tenantId, billingCreditArs: { gte: order.creditUsedArs } },
-              data: { paidUntil, billingExempt: false, billingCreditArs: { decrement: order.creditUsedArs } } });
-            if (!tenant.count) throw new Error('BILLING_CREDIT_CHANGED');
-          }
-          await tx.rebillWebhookEvent.create({ data: { logId, event } });
-          return changed.count > 0;
-        });
-        if (credited) notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
-        res.status(204).end(); return;
-      }
-    }
-  }
-  if (event === 'payment.created' && typeof subscriptionId === 'string' && typeof paymentId === 'string') {
-    const order = await systemPrisma.tenantBillingOrder.findUnique({ where: { rebillSubscriptionId: subscriptionId } });
-    if (order?.status === 'PAID' && order.rebillPaymentId !== paymentId) {
-      const [payment, subscription, scheduled, cancelling] = await Promise.all([
-        fetchRebillPayment(paymentId), fetchRebillSubscription(subscriptionId),
-        systemPrisma.tenantPlanChange.findFirst({ where: {
-          tenantId: order.tenantId, orderId: order.id, status: 'APPLIED', amountArs: 0,
-          fromPlanCode: order.planCode, toPlanCode: 'ESSENTIAL_MONTHLY',
-        }, orderBy: { createdAt: 'desc' } }),
-        systemPrisma.tenantPlanChange.findFirst({ where: { tenantId: order.tenantId, orderId: order.id,
-          status: 'FAILED', rebillRefundId: 'CANCELLING_DOWNGRADE' } }),
-      ]);
-      // Un cobro rechazado no se aprueba después: Rebill reintenta con un pago nuevo.
-      // Se avisa una sola vez por período, aunque Rebill reintente varias veces.
-      if (payment.status === 'rejected') {
-        const notify = Boolean(order.paidUntil) && order.failureNotifiedUntil?.getTime() !== order.paidUntil?.getTime();
-        await systemPrisma.$transaction(async tx => {
-          if (notify) {
-            await tx.tenantBillingOrder.update({ where: { id: order.id }, data: { failureNotifiedUntil: order.paidUntil } });
-          }
-          await tx.rebillWebhookEvent.create({ data: { logId, event } });
-        });
-        if (notify) {
-          const tenant = await systemPrisma.tenant.findUnique({ where: { id: order.tenantId }, select: { billingGraceUntil: true } });
-          notifyPaymentFailed(order.tenantId, tenant?.billingGraceUntil ?? null);
-        }
-        res.status(204).end(); return;
-      }
-      if (cancelling) { res.status(503).end(); return; }
-      const nextPlan = scheduled ? findPlan(scheduled.toPlanCode) : null;
-      // Rebill already has the new recurring plan; Gymhour changes the entitlement with this renewal.
-      const expectedOrder = nextPlan ? { ...order, planCode: nextPlan.code,
-        amountArs: nextPlan.amountArs, months: nextPlan.months } : order;
-      if (payment.id !== paymentId || payment.status !== 'approved' || subscription.id !== subscriptionId
-        || (payment.subscriptionId && payment.subscriptionId !== subscriptionId)
-        || !rebillSubscriptionMatchesOrder(subscription, expectedOrder)
-        || (subscription.orderId && subscription.orderId !== order.id)
-        || payment.amount !== expectedOrder.amountArs || payment.currency !== 'ARS'
-        || !Number.isFinite(payment.createdAt.getTime())) {
-        res.status(409).end(); return;
-      }
-      const renewedUntil = await systemPrisma.$transaction(async tx => {
-        if (await tx.rebillWebhookEvent.findUnique({ where: { logId } })) return null;
-        if (await tx.rebillProcessedPayment.findUnique({ where: { paymentId } })) {
-          await tx.rebillWebhookEvent.create({ data: { logId, event } }); return null;
-        }
-        const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: order.tenantId } });
-        if (scheduled && tenant.paidUntil?.getTime() !== scheduled.periodEnd.getTime()) {
-          throw new Error('SCHEDULED_DOWNGRADE_PERIOD_CHANGED');
-        }
-        if (scheduled) {
-          const locked = await tx.tenantPlanChange.updateMany({ where: { id: scheduled.id, status: 'APPLIED' },
-            data: { appliedAt: scheduled.appliedAt } });
-          if (!locked.count) throw new Error('SCHEDULED_DOWNGRADE_CHANGED');
-        }
-        const start = tenant.paidUntil && tenant.paidUntil > payment.createdAt ? tenant.paidUntil : payment.createdAt;
-        const paidUntil = paidUntilFromPurchase(start, expectedOrder.months);
-        await tx.tenant.update({ where: { id: order.tenantId }, data: { paidUntil, billingGraceUntil: cardGraceUntil(paidUntil) } });
-        await tx.tenantBillingOrder.update({ where: { id: order.id }, data: {
-          currentPeriodStart: start, paidUntil, rebillLatestPaymentId: paymentId,
-          ...(nextPlan ? { planCode: nextPlan.code, amountArs: nextPlan.amountArs, months: nextPlan.months } : {}),
-        } });
-        await tx.rebillProcessedPayment.create({ data: { paymentId } });
-        await tx.rebillWebhookEvent.create({ data: { logId, event } });
-        return paidUntil;
-      });
-      if (renewedUntil) notifyRenewal(order.tenantId, renewedUntil);
-      res.status(204).end(); return;
-    }
+  if (['payment.created', 'payment.updated'].includes(event) && typeof paymentId === 'string') {
     // Si falla la consulta a Rebill, responde 500 y Rebill reintenta: el pago no se pierde.
-    if (!order) await recordUnlinkedPayment(paymentId, subscriptionId);
+    const payment = await fetchRebillPayment(paymentId);
+    if (payment.id !== paymentId) { res.status(409).end(); return; }
+    // La suscripción sale del pago que devuelve la API; el cuerpo del aviso solo la completa si falta.
+    const subscriptionId = payment.subscriptionId ?? (typeof bodySubscriptionId === 'string' ? bodySubscriptionId : null);
+    if (subscriptionId) {
+      const order = await systemPrisma.tenantBillingOrder.findUnique({ where: { rebillSubscriptionId: subscriptionId } });
+      if (order) {
+        // Renovación: se procesa con payment.created y con payment.updated, porque Rebill puede crear el
+        // cobro pendiente y aprobarlo después. Si igual se pierde, la conciliación diaria lo acredita.
+        const result = await processRenewalPayment(order, payment);
+        if (result === 'MISMATCH') { res.status(409).end(); return; }
+      } else {
+        await recordUnlinkedPayment(payment, subscriptionId);
+        // Se intenta vincular sola (el navegador se cerró antes de confirmar) o cancelar si sobra. Si falla,
+        // el pago ya quedó guardado y la conciliación diaria lo vuelve a intentar.
+        await resolveUnlinkedSubscription(subscriptionId)
+          .catch(error => console.error('[billing/webhook] suscripción sin vincular', subscriptionId, error));
+      }
+    } else if (payment.status === 'approved' && payment.changeId && payment.customerEmail) {
+      await confirmPaidPlanChangePayment(payment.changeId, paymentId, payment.customerEmail);
+    } else if (payment.status === 'approved' && payment.orderId) {
+      await creditTransferFromWebhook(payment);
+    } else if (payment.orderId && TRANSFER_FAILED_STATUSES.has(payment.status)) {
+      // La transferencia venció o se rechazó: la orden queda libre para generar otra.
+      await releaseFailedTransfer(payment.orderId, payment.id);
+    }
   }
-  await systemPrisma.rebillWebhookEvent.create({ data: { logId, event } });
+  await recordWebhookEvent(logId, event);
   res.status(204).end();
 }

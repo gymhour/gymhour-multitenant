@@ -71,7 +71,7 @@ El admin toca **Conectar Mercado Pago** en Ajustes → "Cobros con Mercado Pago"
   - Con Gymhour Sandbox, `MP_TEST_MODE` va en `false`. Mercado Pago entrega tokens productivos de cuentas de prueba, sin `test_token` (confirmado el 23 de noviembre de 2026).
   - `MP_TEST_MODE=true` queda para el flujo viejo de credenciales `TEST-`: manda `test_token=true` y exige que el token no sea productivo (`MODE_MISMATCH`).
 
-**Renovación:** el cron renueva los tokens que vencen en menos de 30 días, también en gimnasios bloqueados. Cada renovación trae un refresh token nuevo, que se vuelve a guardar. Si Mercado Pago rechaza la renovación, o responde 401 en cualquier operación:
+**Renovación:** el cron renueva los tokens que vencen en menos de 30 días, también en gimnasios bloqueados. Cada renovación trae un refresh token nuevo, que se vuelve a guardar. La renovación se reserva antes de llamar a Mercado Pago (`lastRefreshAt`): si dos procesos renuevan a la vez (por ejemplo, el cron de Railway y `/cron/nightly`), solo uno usa el refresh token y el otro espera su resultado. Un rechazo por un refresh token que ya renovó otro proceso no deja la conexión en `ERROR`. Si Mercado Pago rechaza la renovación, o responde 401 en cualquier operación (un 403 por un recurso puntual, como un pago de otra cuenta, no cambia la conexión):
 
 - La conexión queda en `ERROR`.
 - Los admins reciben una vez el mail "Reconectá Mercado Pago".
@@ -164,7 +164,7 @@ Los avisos se procesan aunque el gimnasio haya bajado de plan o esté bloqueado:
 2. Con un pago en curso, la cuota no se puede pagar a mano, editar ni eliminar: `PUT /cuotas/:id/pay`, `PUT /cuotas/:id` y `DELETE /cuotas/:id` responden `409` (`onlinePaymentLock`).
 3. Las cuotas cubiertas por un débito activo (desde su primer período) tampoco: para pagarlas de otra forma, primero se cancela el débito.
 4. Antes de liberar un checkout vencido se consulta a Mercado Pago. Si no se puede consultar, el bloqueo sigue.
-5. Idempotencia por número de operación: `mpPaymentId` es único, y la cuota se marca con `updateMany where pagada = false`.
+5. Idempotencia por número de operación: `mpPaymentId` es único, y la cuota se marca con `updateMany where pagada = false`. Mercado Pago avisa el mismo pago varias veces casi a la vez (`payment.created` y `payment.updated`, o `payment` y `authorized_payment` en el débito): si la cuota ya figura pagada con **ese mismo** pago, el aviso se toma como ya registrado (`YA_REGISTRADO`) y no como duplicado.
 6. **Si igual ocurre:** Mercado Pago no permite que un checkout se pague una sola vez, y el mismo checkout abierto en dos pestañas se puede pagar dos veces. El segundo pago queda `DUPLICADO` sin marcar nada dos veces. El admin lo valida y lo devuelve desde su cuenta de Mercado Pago.
 
 ## Débito automático
@@ -258,8 +258,9 @@ En Cuotas, "Avisos de Mercado Pago" (`GET /pagos/avisos`) lista los pagos que el
 - **Los IPN no se procesan:** se confirman con `200`, porque cada pago llega también con formato Webhooks.
   - Su firma no coincide con el método documentado: se probó el 23 de noviembre de 2026, con la clave correcta y sin la parte `id:`, y dio `401`.
   - Antes, con la clave equivocada, también fallaba la versión con el `id` del IPN, así que esa prueba no permite descartarla.
-- **Firma de los avisos Webhooks:** si llega `x-signature` y está `MP_WEBHOOK_SECRET`, se valida con HMAC-SHA256 sobre `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, con el `data.id` de la URL.
-  - Se compara en tiempo constante y con 24 horas de tolerancia. Si es inválida, responde `401`.
+- **Firma de los avisos Webhooks:** es obligatoria. Se valida con HMAC-SHA256 sobre `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, con el `data.id` de la URL y `MP_WEBHOOK_SECRET`.
+  - Se compara en tiempo constante y con 24 horas de tolerancia. Si es inválida o falta `x-signature`, responde `401` sin consultar nada.
+  - Sin `MP_WEBHOOK_SECRET`, en producción (`NODE_ENV=production`) se rechazan todos los avisos. Fuera de producción se aceptan sin firma, para probar en local.
   - La clave es la del **modo productivo** de la app: con cuentas de prueba, los avisos llegan como "Productivo".
 - **Nunca se confía en el cuerpo:** solo se usa el ID del recurso, que se vuelve a consultar con el token del gimnasio.
 - **A qué gimnasio corresponde:**
@@ -489,6 +490,7 @@ Puntos de la documentación de Mercado Pago que hay que verificar con la primera
   - Los IPN no validan con el método documentado y se confirman sin procesar: ver "Webhooks".
 - [x] Checkout con `init_point` y pago del Comprador de prueba con dinero en cuenta: la cuota quedó pagada para el socio y para el admin (23 de noviembre de 2026).
 - [ ] Si los webhooks de la app llegan para las cuentas vinculadas, con `user_id`, y el formato de los tópicos de suscripciones.
+- [ ] Que los avisos de suscripciones (`subscription_preapproval`, `subscription_authorized_payment`) lleguen firmados y con `data.id` en la URL. Un aviso sin firma ahora se rechaza: si no la traen, el log muestra "aviso sin firma" y los cobros del débito quedan solo para la conciliación diaria.
 - [ ] Que el checkout no acepte pagos después de `expiration_date_to`.
 - [ ] Que `auto_return` y `back_url` acepten la URL del frontend.
 - [ ] Que los pagos de una suscripción lleven la referencia del débito (`external_reference`). De eso depende la conciliación de cobros perdidos. Si no la llevan, la alternativa es `GET /authorized_payments/search?preapproval_id=`, una lectura más que habría que sumar a la lista cerrada (decisión de permisos).

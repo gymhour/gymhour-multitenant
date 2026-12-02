@@ -148,6 +148,18 @@ describe('cobros del débito', () => {
     expect(db.cuotaPago.rows).toHaveLength(1);
   });
 
+  it('los avisos payment y authorized_payment del mismo cobro, juntos, lo registran una vez y sin duplicado', async () => {
+    const debit = await seedDebit();
+    const results = await Promise.all([
+      applyDebitPayment(debit, account, payment(), utcDay(1)),
+      applyDebitPayment(debit, account, payment(), utcDay(1)),
+    ]);
+    expect(results.sort()).toEqual(['APLICADO', 'YA_REGISTRADO']);
+    expect(db.cuota.rows[0]).toMatchObject({ pagada: true, referenciaPago: '7001' });
+    expect(db.cuotaPago.rows).toHaveLength(1);
+    expect(db.cuotaPago.rows[0]).toMatchObject({ status: 'APROBADO', mpPaymentId: '7001', reviewNote: null });
+  });
+
   it('si cobró un monto distinto, igual la marca pagada y avisa al admin', async () => {
     const debit = await seedDebit();
     await applyDebitPayment(debit, account, payment({ amount: 30000 }), utcDay(1));

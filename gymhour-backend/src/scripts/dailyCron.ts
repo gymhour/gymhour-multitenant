@@ -14,11 +14,22 @@
 import 'dotenv/config'; // ANTES de todo: email.service lee SMTP_* a nivel de módulo
 import prisma from '../models/Prisma.js';
 import { runMercadoPagoMaintenance } from '../services/mercadoPagoMaintenance.service.js';
+import { runRebillMaintenance } from '../services/rebillMaintenance.service.js';
 import { runAllTenantDailyTasks } from '../services/tenantJobs.service.js';
 
 async function main(): Promise<number> {
     const inicio = Date.now();
     console.log('[cron] inicio', new Date().toISOString());
+
+    // Pagos de Rebill que no llegaron por aviso. Va primero: un gimnasio que pagó pero figura vencido
+    // queda al día antes de las tareas de cada gimnasio, que se saltean a los vencidos. Ver BILLING_REBILL.md.
+    let rebill: Awaited<ReturnType<typeof runRebillMaintenance>> | { error: string };
+    try {
+        rebill = await runRebillMaintenance();
+    } catch (error) {
+        rebill = { error: (error as Error).message };
+    }
+    const erroresRebill = 'error' in rebill ? 1 : rebill.errores.length;
 
     // Cada helper ya aísla sus sub-tareas con try/catch: una falla no frena las demás.
     const resultado = await runAllTenantDailyTasks();
@@ -34,10 +45,11 @@ async function main(): Promise<number> {
     }
     const erroresMercadoPago = 'error' in mercadoPago ? 1 : mercadoPago.errores.length;
 
+    console.log('[cron] rebill', JSON.stringify(rebill, null, 2));
     console.log('[cron] resultado', JSON.stringify(resultado, null, 2));
     console.log('[cron] mercado pago', JSON.stringify(mercadoPago, null, 2));
     console.log(`[cron] fin en ${Date.now() - inicio}ms`);
-    return errores.length + erroresMercadoPago;
+    return errores.length + erroresMercadoPago + erroresRebill;
 }
 
 main()

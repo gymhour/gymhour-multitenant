@@ -74,6 +74,12 @@ describe('a qué gimnasio corresponde cada aviso', () => {
     await expect(processMercadoPagoNotification({ topic: 'payment', resourceId: '1001', reference: 'ref-checkout-0001' })).resolves.toBe('IGNORADO');
   });
 
+  it('un 403 por un recurso ajeno se ignora sin dejar la cuenta en cola ni en error', async () => {
+    mp.getPayment.mockRejectedValue(new MercadoPagoError(403, 'MP_FORBIDDEN'));
+    await expect(processMercadoPagoNotification({ topic: 'payment', resourceId: '1001', reference: 'ref-checkout-0001' })).resolves.toBe('IGNORADO');
+    expect(accounts.queueNotification).not.toHaveBeenCalled();
+  });
+
   it('si el token del gimnasio no sirve, el aviso queda en cola para cuando reconecte', async () => {
     accounts.withTenantToken.mockRejectedValue(new MercadoPagoError(409, 'MP_RECONNECT_REQUIRED'));
     await expect(processMercadoPagoNotification({ topic: 'payment', resourceId: '1001', reference: 'ref-checkout-0001' })).resolves.toBe('EN_COLA');
@@ -131,7 +137,32 @@ describe('endpoint del webhook', () => {
 
   it('si falla el procesamiento responde 500 para que Mercado Pago reintente', async () => {
     mp.getPayment.mockRejectedValue(new MercadoPagoError(503, 'MP_UNAVAILABLE'));
-    const res = await call({ body: { type: 'payment', data: { id: '1001' } }, query: { ref: 'ref-checkout-0001' } });
+    const res = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' }, headers: signed('1001') });
     expect(res.status).toHaveBeenCalledWith(500);
+  });
+
+  it('rechaza un aviso sin firma sin consultar a Mercado Pago', async () => {
+    const res = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' }, body: { user_id: 99 } });
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(mp.getPayment).not.toHaveBeenCalled();
+    expect(accounts.withTenantToken).not.toHaveBeenCalled();
+  });
+
+  it('sin MP_WEBHOOK_SECRET, en producción rechaza todo y fuera de producción acepta avisos sin firma', async () => {
+    const env = process.env.NODE_ENV;
+    delete process.env.MP_WEBHOOK_SECRET;
+    try {
+      process.env.NODE_ENV = 'production';
+      const rejected = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' } });
+      expect(rejected.status).toHaveBeenCalledWith(401);
+      expect(mp.getPayment).not.toHaveBeenCalled();
+
+      process.env.NODE_ENV = 'development';
+      const accepted = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' } });
+      expect(accepted.status).toHaveBeenCalledWith(200);
+      expect(mp.getPayment).toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = env;
+    }
   });
 });

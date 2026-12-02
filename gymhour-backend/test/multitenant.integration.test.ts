@@ -127,6 +127,11 @@ describe.runIf(hasTestDatabase)('API multi-tenant (MySQL aislada)', () => {
     });
     expect(selected.status).toBe(200);
     expect(selected.body.requiresTenantSelection).toBe(false);
+    const selectedUser = await systemPrisma.user.findUniqueOrThrow({
+      where: { tenantId_email: { tenantId: selectedTenant.id, email: 'same-admin@gymhour.test' } },
+    });
+    expect(await systemPrisma.trialLogin.count({ where: { tenantId: selectedTenant.id, userId: selectedUser.ID_Usuario } })).toBe(2);
+    expect(await systemPrisma.trialLogin.count({ where: { tenantId: b.body.tenant.id } })).toBe(0);
     const me = await request(app).get('/auth/me').set('Authorization', `Bearer ${selected.body.token}`);
     expect(me.body.tenant.slug).toBe(slugs[0]);
 
@@ -164,6 +169,7 @@ describe.runIf(hasTestDatabase)('API multi-tenant (MySQL aislada)', () => {
       .send({ email: 'same-admin@gymhour.test', password: 'incorrecta' });
     expect(wrongPassword.status).toBe(401);
     expect(wrongPassword.body.message).toBe('Email o contraseña incorrectos.');
+    expect(await systemPrisma.trialLogin.count({ where: { tenantId: selectedTenant.id, userId: selectedUser.ID_Usuario } })).toBe(2);
   });
 
   it('devuelve 404 para CRUD cross-tenant y permite el CRUD same-tenant', async () => {

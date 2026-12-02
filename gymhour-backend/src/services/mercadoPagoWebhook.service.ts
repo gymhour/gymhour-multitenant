@@ -65,7 +65,7 @@ async function processForTenant(tenantId: number, topic: NotificationTopic, reso
       return 'EN_COLA';
     }
     // El recurso no es de esta cuenta: puede ser de otro gimnasio con la misma cuenta.
-    if (error instanceof MercadoPagoError && error.code === 'MP_NOT_FOUND') return 'IGNORADO';
+    if (error instanceof MercadoPagoError && ['MP_NOT_FOUND', 'MP_FORBIDDEN'].includes(error.code)) return 'IGNORADO';
     throw error;
   }
 }

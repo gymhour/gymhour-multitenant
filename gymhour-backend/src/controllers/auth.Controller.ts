@@ -8,6 +8,7 @@ import { comparePassword, hashPassword } from '../services/password.service.js';
 import { getTenantLogoUrl } from '../services/cloudinary.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
 import { tenantBillingTier } from '../services/tenantBilling.service.js';
+import { recordTrialLogin } from '../services/trialLogin.service.js';
 
 const TIMEZONE = process.env.TIMEZONE || 'America/Argentina/Cordoba';
 const normalizeEmail = (value: unknown): string => String(value ?? '').trim().toLowerCase();
@@ -209,6 +210,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     if (!user || user.estado !== true || !(await comparePassword(password, user.password))) {
       invalid(); return;
     }
+    await recordTrialLogin(user);
     res.status(200).json({ token: authServices.generateToken(user), isBirthday: birthdayToday(user.fechaCumple) });
   } catch (error) {
     respondUnexpected(res, error, 'iniciar sesión');
@@ -233,6 +235,7 @@ export const loginWithoutTenant = async (req: Request, res: Response): Promise<v
 
     if (matches.length === 1) {
       const [user] = matches;
+      await recordTrialLogin(user);
       res.status(200).json({
         requiresTenantSelection: false,
         token: authServices.generateToken(user),
@@ -282,6 +285,7 @@ export const selectLoginTenant = async (req: Request, res: Response): Promise<vo
       include: { tenant: true },
     });
     if (!user) { invalid(); return; }
+    await recordTrialLogin(user);
     res.status(200).json({
       requiresTenantSelection: false,
       token: authServices.generateToken(user),

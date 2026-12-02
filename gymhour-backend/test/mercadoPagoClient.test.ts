@@ -100,6 +100,11 @@ describe('errores', () => {
     expect(String(error.message)).not.toContain('SECRET_TOKEN');
   });
 
+  it('un 403 se informa como MP_FORBIDDEN, distinto de un token inválido', async () => {
+    fetchMock.mockResolvedValue(reply({ message: 'forbidden' }, 403));
+    await expect(mp.getPayment('TOKEN', '1')).rejects.toMatchObject({ code: 'MP_FORBIDDEN', status: 403 });
+  });
+
   it('una renovación rechazada se informa como MP_INVALID_GRANT', async () => {
     fetchMock.mockResolvedValue(reply({ error: 'invalid_grant' }, 400));
     await expect(mp.refreshAccessToken('TG-old')).rejects.toMatchObject({ code: 'MP_INVALID_GRANT' });

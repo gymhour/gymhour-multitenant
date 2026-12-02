@@ -1,3 +1,4 @@
+import type { TenantBillingOrder } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { systemPrisma } from '../models/Prisma.js';
 import { BILLING_CATALOG, paidUntilFromPurchase } from '../services/billingCatalog.service.js';
@@ -158,28 +159,35 @@ export async function cancelScheduledDowngrade(req: Request, res: Response): Pro
     if (!locked.count) { res.status(409).json({ message: 'El cambio ya se está procesando. Actualizá la página.' }); return; }
   }
   try {
-    if (order.method === 'CARD') {
-      if (!order.rebillSubscriptionId) throw new Error('SUBSCRIPTION_MISSING');
-      const essential = BILLING_CATALOG.find(plan => plan.code === 'ESSENTIAL_MONTHLY')!;
-      const pro = BILLING_CATALOG.find(plan => plan.code === 'PRO_MONTHLY')!;
-      let subscription = await fetchRebillSubscription(order.rebillSubscriptionId);
-      if (subscription.status !== 'active' || (subscription.orderId && subscription.orderId !== order.id)) throw new Error('SUBSCRIPTION_NOT_ACTIVE');
-      if (!rebillSubscriptionMatchesOrder(subscription, order)) {
-        if (!rebillSubscriptionMatchesOrder(subscription, { ...order, planCode: essential.code, amountArs: essential.amountArs })) throw new Error('SUBSCRIPTION_CHANGED');
-        const planId = await findOrCreateRebillPlan(pro);
-        await changeRebillSubscriptionPlan(order.rebillSubscriptionId, planId);
-        subscription = await fetchRebillSubscription(order.rebillSubscriptionId);
-        if (subscription.status !== 'active' || !rebillSubscriptionMatchesOrder(subscription, order)) throw new Error('SUBSCRIPTION_NOT_CONFIRMED');
-      }
-    }
-    const completed = await systemPrisma.tenantPlanChange.updateMany({ where: {
-      id: change.id, status: 'FAILED', rebillRefundId: 'CANCELLING_DOWNGRADE',
-    }, data: { rebillRefundId: 'CANCELLED_DOWNGRADE' } });
-    if (!completed.count) throw new Error('CANCELLATION_STATE_CHANGED');
+    await completeDowngradeCancellation(change.id, order);
     res.json({ status: 'CANCELLED' });
   } catch {
     res.status(202).json({ status: 'PENDING', message: 'No pudimos confirmar la cancelación todavía. Reintentá en unos instantes.' });
   }
+}
+
+// Termina de cancelar una baja programada (estado CANCELLING_DOWNGRADE): vuelve la suscripción de Rebill a
+// Pro y marca la baja como cancelada. La usan el admin al cancelar y la conciliación diaria, que reintenta las
+// que quedaron a medias. Si la renovación llega antes, se acredita lo que Rebill cobró (rebillPayments.service).
+export async function completeDowngradeCancellation(changeId: string, order: TenantBillingOrder): Promise<void> {
+  if (order.method === 'CARD') {
+    if (!order.rebillSubscriptionId) throw new Error('SUBSCRIPTION_MISSING');
+    const essential = BILLING_CATALOG.find(plan => plan.code === 'ESSENTIAL_MONTHLY')!;
+    const pro = BILLING_CATALOG.find(plan => plan.code === 'PRO_MONTHLY')!;
+    let subscription = await fetchRebillSubscription(order.rebillSubscriptionId);
+    if (subscription.status !== 'active' || (subscription.orderId && subscription.orderId !== order.id)) throw new Error('SUBSCRIPTION_NOT_ACTIVE');
+    if (!rebillSubscriptionMatchesOrder(subscription, order)) {
+      if (!rebillSubscriptionMatchesOrder(subscription, { ...order, planCode: essential.code, amountArs: essential.amountArs })) throw new Error('SUBSCRIPTION_CHANGED');
+      const planId = await findOrCreateRebillPlan(pro);
+      await changeRebillSubscriptionPlan(order.rebillSubscriptionId, planId);
+      subscription = await fetchRebillSubscription(order.rebillSubscriptionId);
+      if (subscription.status !== 'active' || !rebillSubscriptionMatchesOrder(subscription, order)) throw new Error('SUBSCRIPTION_NOT_CONFIRMED');
+    }
+  }
+  const completed = await systemPrisma.tenantPlanChange.updateMany({ where: {
+    id: changeId, status: 'FAILED', rebillRefundId: 'CANCELLING_DOWNGRADE',
+  }, data: { rebillRefundId: 'CANCELLED_DOWNGRADE' } });
+  if (!completed.count) throw new Error('CANCELLATION_STATE_CHANGED');
 }
 
 export async function confirmPaidPlanChangePayment(changeId: string, paymentId: string, email: string) {

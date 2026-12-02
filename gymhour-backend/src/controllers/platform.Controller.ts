@@ -186,6 +186,42 @@ export async function tenantDetail(req: Request, res: Response): Promise<void> {
     mercadoPago: mercadoPago ? { ...mercadoPago, activeDebits } : null });
 }
 
+export async function trialLogins(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) { res.status(400).json({ message: 'Tenant inválido.' }); return; }
+  const tenant = await systemPrisma.tenant.findUnique({ where: { id } });
+  if (!tenant) { res.status(404).json({ message: 'Tenant no encontrado.' }); return; }
+  if (getBillingAccess(tenant).state !== 'TRIAL') {
+    res.status(404).json({ message: 'El historial de ingresos está disponible para gimnasios en prueba.' }); return;
+  }
+  const { page, pageSize, skip } = pagination(req);
+  const [total, counts, items] = await Promise.all([
+    systemPrisma.trialLogin.count({ where: { tenantId: id } }),
+    systemPrisma.trialLogin.groupBy({
+      by: ['userId'], where: { tenantId: id },
+      _count: { _all: true }, _max: { createdAt: true },
+      orderBy: { _count: { userId: 'desc' } },
+    }),
+    systemPrisma.trialLogin.findMany({
+      where: { tenantId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip, take: pageSize, select: { id: true, userId: true, userEmail: true, userName: true, role: true, createdAt: true },
+    }),
+  ]);
+  const users = await systemPrisma.user.findMany({
+    where: { tenantId: id, ID_Usuario: { in: counts.map(item => item.userId) } },
+    select: { ID_Usuario: true, email: true, nombre: true, apellido: true, role: true },
+  });
+  const usersById = new Map(users.map(user => [user.ID_Usuario, user]));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ total, users: counts.map(item => ({
+    userId: item.userId, email: usersById.get(item.userId)?.email ?? `Usuario ${item.userId}`,
+    name: [usersById.get(item.userId)?.nombre, usersById.get(item.userId)?.apellido].filter(Boolean).join(' ') || null,
+    role: usersById.get(item.userId)?.role ?? null,
+    count: item._count._all, lastLoginAt: item._max.createdAt,
+  })), items: items.map(item => ({ ...item, id: item.id.toString() })),
+  pagination: { page, pageSize, total, pages: Math.ceil(total / pageSize) } });
+}
+
 export async function updateTenantBilling(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   const reason = cleanReason(req.body?.reason);
@@ -456,7 +492,7 @@ export async function linkUnlinkedPayment(req: Request, res: Response): Promise<
 }
 
 export const platformMethods = {
-  login, verifyMfa, me, logout, dashboard, listTenants, tenantDetail, updateTenantBilling,
+  login, verifyMfa, me, logout, dashboard, listTenants, tenantDetail, trialLogins, updateTenantBilling,
   listTenantBillingOrders, cancelTenantSubscription, changeTenantStatus, purgeTenant, auditList,
   listUnlinkedPayments, linkUnlinkedPayment,
 };

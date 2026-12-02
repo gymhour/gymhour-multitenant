@@ -176,11 +176,16 @@ export async function startCheckout(input: { tenantId: number; userId: number; c
 
 // Registra un pago aprobado en la cuota. Es idempotente: `mpPaymentId` es único y la cuota solo se
 // marca si sigue impaga. Si ya estaba pagada, el pago queda como DUPLICADO para que lo revise el admin.
+//
+// Mercado Pago avisa el mismo pago varias veces casi al mismo tiempo (payment.created y payment.updated,
+// o payment y authorized_payment en el débito), y el socio vuelve al sitio en ese momento. Si dos de esos
+// avisos llegan juntos, el segundo encuentra la cuota ya pagada: por el mismo pago, no por otro. En ese
+// caso no es un duplicado y no se toca el intento.
 export async function markApproved(attempt: CuotaPago, payment: MercadoPagoPayment, formaPago: string) {
   const timezone = await tenantTimezone(attempt.tenantId);
   const paidOn = feeToday(timezone, payment.dateApproved ?? new Date());
   try {
-    return await systemPrisma.$transaction(async tx => {
+    const result = await systemPrisma.$transaction(async tx => {
       const changed = await tx.cuota.updateMany({
         where: { tenantId: attempt.tenantId, ID_Cuota: attempt.ID_Cuota, pagada: false },
         data: {
@@ -188,6 +193,17 @@ export async function markApproved(attempt: CuotaPago, payment: MercadoPagoPayme
           recargo: attempt.recargo, referenciaPago: payment.id,
         },
       });
+      if (!changed.count) {
+        // La lectura va después del UPDATE, que espera a que el otro aviso confirme su transacción.
+        const cuota = await tx.cuota.findFirst({
+          where: { tenantId: attempt.tenantId, ID_Cuota: attempt.ID_Cuota }, select: { referenciaPago: true },
+        });
+        if (cuota?.referenciaPago === payment.id) return 'YA_REGISTRADO';
+        // El intento ya guarda el pago que saldó la cuota (dos pagos aprobados a la vez): este se registra
+        // aparte, para no pisar el número de operación del pago bueno.
+        const current = await tx.cuotaPago.findUnique({ where: { id: attempt.id }, select: { status: true, mpPaymentId: true } });
+        if (current?.status === 'APROBADO' && current.mpPaymentId && current.mpPaymentId !== payment.id) return 'OTRO_PAGO';
+      }
       await tx.cuotaPago.update({ where: { id: attempt.id }, data: {
         ...paymentFields(payment),
         status: changed.count ? 'APROBADO' : 'DUPLICADO',
@@ -197,6 +213,10 @@ export async function markApproved(attempt: CuotaPago, payment: MercadoPagoPayme
       } });
       return changed.count ? 'APLICADO' : 'DUPLICADO';
     });
+    if (result === 'OTRO_PAGO') {
+      return recordDuplicate(attempt, payment, 'Segundo pago aprobado para la misma cuota. Validalo y devolvelo desde Mercado Pago si corresponde.');
+    }
+    return result;
   } catch (error) {
     if (isUniqueError(error)) return 'YA_REGISTRADO';
     throw error;
@@ -233,7 +253,13 @@ async function markForReview(attempt: CuotaPago, payment: MercadoPagoPayment, no
 // Devolución o contracargo hechos desde Mercado Pago: la cuota vuelve a impaga y se avisa al admin.
 async function revertForRefund(row: CuotaPago, payment: MercadoPagoPayment) {
   const finalStatus = payment.status === 'charged_back' ? 'CONTRACARGO' : 'DEVUELTO';
-  if (row.status === 'DUPLICADO') {
+  // Un intento marcado DUPLICADO puede ser, en realidad, el pago que saldó la cuota (versiones anteriores
+  // lo marcaban así cuando llegaban dos avisos juntos). Si la cuota figura pagada con este pago, la
+  // devolución la deja impaga como cualquier otra.
+  const paidWithThis = row.status === 'DUPLICADO' && await systemPrisma.cuota.count({
+    where: { tenantId: row.tenantId, ID_Cuota: row.ID_Cuota, pagada: true, referenciaPago: payment.id },
+  }) > 0;
+  if (row.status === 'DUPLICADO' && !paidWithThis) {
     // El admin devolvió el pago de más, como se le indicó: queda resuelto.
     await systemPrisma.cuotaPago.update({ where: { id: row.id }, data: {
       ...statusFields(payment), lockKey: null, reviewNote: 'Devuelto desde Mercado Pago.', reviewedAt: row.reviewedAt ?? new Date(),
@@ -242,7 +268,7 @@ async function revertForRefund(row: CuotaPago, payment: MercadoPagoPayment) {
   }
   if (row.status === finalStatus) return 'SIN_CAMBIOS';
   await systemPrisma.$transaction(async tx => {
-    if (['APROBADO', 'REVISAR'].includes(row.status)) {
+    if (['APROBADO', 'REVISAR'].includes(row.status) || paidWithThis) {
       const cuota = await tx.cuota.findFirst({ where: { tenantId: row.tenantId, ID_Cuota: row.ID_Cuota }, select: { vence: true } });
       await tx.cuota.updateMany({
         where: { tenantId: row.tenantId, ID_Cuota: row.ID_Cuota, pagada: true, referenciaPago: payment.id },
