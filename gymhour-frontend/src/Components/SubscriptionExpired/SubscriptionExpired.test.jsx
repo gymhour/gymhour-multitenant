@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import SubscriptionExpired from './SubscriptionExpired';
+import SubscriptionExpired, { resetRebillCheckoutState } from './SubscriptionExpired';
 import { useAuth } from '../../context/AuthContext';
 import apiClient from '../../axiosConfig';
 
@@ -8,7 +8,7 @@ jest.mock('../../context/AuthContext', () => ({ useAuth: jest.fn() }));
 jest.mock('../../axiosConfig', () => ({ get: jest.fn(), post: jest.fn() }));
 jest.mock('rebill/loader', () => ({ defineCustomElements: jest.fn() }));
 
-beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear(); });
+beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear(); resetRebillCheckoutState(); });
 
 const renderExpired = role => {
   useAuth.mockReturnValue({
@@ -364,4 +364,47 @@ it('permite cancelar la baja programada y muestra la próxima cuota Pro', async 
   fireEvent.click(screen.getByRole('button', { name: /Cancelar cambio y mantener Pro/i }));
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/billing/plan-change/cancel-scheduled'));
   expect(await screen.findByText('Este es tu plan actual.')).toBeTruthy();
+});
+
+it('después de un pago recarga la página antes de abrir otro checkout de Rebill, que conserva el estado aprobado', async () => {
+  await purchase('CARD', { status: 200, data: { paidUntil: '2099-12-04T12:00:00.000Z' } });
+  approve({ paymentId: 'test_pay_1', subscriptionId: 'test_sub_1', status: 'approved' });
+  expect(await screen.findByText('Pago confirmado')).toBeTruthy();
+  const originalLocation = window.location;
+  const reload = jest.fn();
+  delete window.location;
+  window.location = { ...originalLocation, reload };
+  try {
+    document.body.innerHTML = '';
+    apiClient.get.mockImplementation(url => Promise.resolve({ data: url.includes('quote')
+      ? { amountArs: 25000, adjustment: 'CHARGE', method: 'CARD', nextAmountArs: 99999, periodEnd: '2026-11-30T00:00:00Z' }
+      : { activeStudents: 42, rebillPublicKey: 'pk_test', offer: { kind: 'SELF_SERVICE' },
+        billing: { state: 'PAID', planCode: 'ESSENTIAL_MONTHLY', paymentMethod: 'CARD' },
+        plans: [
+          { code: 'ESSENTIAL_MONTHLY', tierCode: 'ESSENTIAL', tierLabel: 'Esencial', maxUsers: 100, amountArs: 49999, months: 1, cardAvailable: true },
+          { code: 'PRO_MONTHLY', tierCode: 'PRO', tierLabel: 'Pro', maxUsers: 200, amountArs: 99999, months: 1, cardAvailable: true },
+        ] } }));
+    apiClient.post.mockResolvedValue({ status: 201, data: { change: {
+      id: 'change_123', toPlanCode: 'PRO_MONTHLY', amountArs: 25000, status: 'PENDING',
+    } } });
+    renderExpired('ADMIN');
+    fireEvent.click(await screen.findByRole('button', { name: /Pro.*99.999/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Mejorar a Pro/i }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(document.querySelector('rebill-checkout')).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem('gymhour:rebill-plan-change:gimnasio-norte')).change.id).toBe('change_123');
+  } finally { window.location = originalLocation; }
+});
+
+it('retoma la compra con tarjeta preparada antes de recargar la página', async () => {
+  sessionStorage.setItem('gymhour:rebill-pending:gimnasio-norte', JSON.stringify({ resume: true, planId: 'test_pln_9',
+    order: { id: 'order_9', planCode: 'PRO_MONTHLY', method: 'CARD', status: 'PENDING', amountArs: 99999 } }));
+  apiClient.get.mockResolvedValue({ data: { activeStudents: 42, rebillPublicKey: 'pk_test', offer: { kind: 'SELF_SERVICE' },
+    plans: [{ code: 'PRO_MONTHLY', tierCode: 'PRO', tierLabel: 'Pro', maxUsers: 200, amountArs: 99999, months: 1,
+      cardAvailable: true, transferAvailable: true }] } });
+  renderExpired('ADMIN');
+  await waitFor(() => expect(document.querySelector('rebill-checkout')).toBeTruthy());
+  expect(document.querySelector('rebill-checkout').getAttribute('plan-id')).toBe('test_pln_9');
+  expect(sessionStorage.getItem('gymhour:rebill-pending:gimnasio-norte')).toBeNull();
+  expect(apiClient.post).not.toHaveBeenCalled();
 });

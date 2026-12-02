@@ -18,6 +18,11 @@ const cancelReasons = ['Es caro para mi gimnasio', 'No lo estoy usando', 'Me pas
 const TRANSFER_POLL_MS = 15_000;
 const TRANSFER_POLL_LIMIT_MS = 10 * 60 * 1000;
 const REBILL_LOAD_ERROR = 'No pudimos cargar el formulario de pago.';
+// El SDK de Rebill guarda el estado del pago en un store global que no se limpia al montar otro checkout:
+// después de un pago aprobado, el siguiente checkout de la misma carga de página muestra "pago aprobado"
+// sin cobrar. Por eso, antes de abrir un segundo checkout se recarga la página y se retoma desde sessionStorage.
+let rebillCheckoutUsed = false;
+export const resetRebillCheckoutState = () => { rebillCheckoutUsed = false; };
 const customDetails = ['Todo lo de Pro', 'Molinete o puerta', 'Cobros de socios y ARCA', 'Cobros automáticos con bancos (Macro, Galicia y otros)', 'Multisucursal y desarrollos a medida'];
 
 function RebillCheckoutShell({ checkoutRef, children, failed }) {
@@ -111,7 +116,12 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
         if (saved) {
           try {
             const values = JSON.parse(saved);
-            if (values.order?.status === 'PENDING' && values.paymentIds) {
+            if (values.order?.status === 'PENDING' && values.resume) {
+              // Retoma el checkout que se abrió justo antes de recargar la página.
+              sessionStorage.removeItem(pendingKey);
+              setOrder(values.order); setSelected(values.order.planCode);
+              setMethod(values.order.method); setPlanId(values.planId || null);
+            } else if (values.order?.status === 'PENDING' && values.paymentIds) {
               setOrder(values.order); setSelected(values.order.planCode);
               setMethod(values.order.method); setPlanId(values.planId || null); setPaymentIds(values.paymentIds);
             } else if (values.order?.status === 'PENDING' && values.order.method === 'TRANSFER' && values.transferPending) {
@@ -169,6 +179,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
     const checkout = checkoutRef.current;
     if (!checkout || (!order && !change)) return undefined;
     const onSuccess = event => {
+      rebillCheckoutUsed = true;
       const result = event.detail?.data?.result;
       if (change) {
         // Igual que en la compra: la transferencia avisa al generar el QR y el pago se busca después.
@@ -312,6 +323,10 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       const { data } = await apiClient.post('/billing/orders', {
         planCode: selected, method, ...(replaceSubscription ? { replaceSubscription: true } : {}),
       });
+      if (rebillCheckoutUsed) {
+        sessionStorage.setItem(pendingKey, JSON.stringify({ order: data.order, planId: data.planId || null, resume: true }));
+        window.location.reload(); return;
+      }
       setOrder(data.order); setPlanId(data.planId || null);
     } catch (err) {
       setError(err.response?.data?.message || 'No pudimos iniciar el pago. Intentá de nuevo.');
@@ -327,15 +342,20 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       });
       if (status === 202) {
         setError(data.message || 'Reintentá completar el cambio.');
-        if (data.changeId) setChange({ id: data.changeId, toPlanCode: selected, amountArs: changeQuote.amountArs });
+        if (data.changeId) {
+          if (rebillCheckoutUsed) { window.location.reload(); return; }
+          setChange({ id: data.changeId, toPlanCode: selected, amountArs: changeQuote.amountArs });
+        }
         return;
       }
       if (data.status === 'APPLIED' || data.status === 'SCHEDULED') {
         sessionStorage.removeItem(changeKey);
         await refresh(); window.location.reload(); return;
       }
-      setChange(data.change);
       sessionStorage.setItem(changeKey, JSON.stringify({ change: data.change }));
+      // Al recargar, el cambio pendiente se retoma desde sessionStorage con un checkout nuevo.
+      if (rebillCheckoutUsed) { window.location.reload(); return; }
+      setChange(data.change);
     } catch (err) {
       setError(err.response?.data?.message || 'No pudimos iniciar el cambio de plan.');
       if (err.response?.status === 409) {
@@ -469,7 +489,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
                 </button>
               </> : selected === catalog.billing.planCode ? <><strong>Este es tu plan actual.</strong><span>Elegí otro plan para ver el cambio.</span></> : change && selected === change.toPlanCode ? <>
                 <strong>Tenés un cambio pendiente a {plan?.tierLabel || 'este plan'}.</strong>
-                <button type="button" className="subscription-checkout__primary" onClick={() => setViewPlans(false)}>Continuar cambio</button>
+                <button type="button" className="subscription-checkout__primary" onClick={() => { if (rebillCheckoutUsed) window.location.reload(); else setViewPlans(false); }}>Continuar cambio</button>
               </> : changeQuote ? <>
                 <strong>{changeQuote.adjustment === 'CHARGE' ? 'Cambio a Pro' : 'Programar Esencial'}</strong>
                 <span>{changeQuote.amountArs > 0
