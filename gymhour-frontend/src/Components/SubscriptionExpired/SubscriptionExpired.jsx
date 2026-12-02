@@ -17,7 +17,32 @@ const cancelReasons = ['Es caro para mi gimnasio', 'No lo estoy usando', 'Me pas
 // Espera de una transferencia: consulta cada 15 segundos durante 10 minutos; después queda el botón manual.
 const TRANSFER_POLL_MS = 15_000;
 const TRANSFER_POLL_LIMIT_MS = 10 * 60 * 1000;
+const REBILL_LOAD_ERROR = 'No pudimos cargar el formulario de pago.';
 const customDetails = ['Todo lo de Pro', 'Molinete o puerta', 'Cobros de socios y ARCA', 'Cobros automáticos con bancos (Macro, Galicia y otros)', 'Multisucursal y desarrollos a medida'];
+
+function RebillCheckoutShell({ checkoutRef, children, failed }) {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    const checkout = checkoutRef.current;
+    if (!checkout) return undefined;
+    let active = true;
+    const onReady = () => { if (active) setReady(true); };
+    checkout.addEventListener('ready', onReady);
+    // Stencil también permite esperar a un elemento que ya se haya hidratado.
+    if (typeof checkout.componentOnReady === 'function') checkout.componentOnReady().then(onReady).catch(() => {});
+    return () => { active = false; checkout.removeEventListener('ready', onReady); };
+  }, [checkoutRef]);
+
+  const loading = !ready && !failed;
+  return <div className={`subscription-checkout__frame${loading ? '' : ' subscription-checkout__frame--ready'}`} aria-busy={loading}>
+    {loading && <div className="subscription-checkout__loading" role="status">
+      <span className="subscription-checkout__spinner" aria-hidden="true" />
+      <span>Preparando el pago seguro…</span>
+    </div>}
+    {children}
+  </div>;
+}
 
 function SubscriptionBackButton() {
   const navigate = useNavigate();
@@ -134,7 +159,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
     let active = true;
     import('rebill/loader').then(({ defineCustomElements }) => {
       if (active) defineCustomElements(window);
-    }).catch(() => { if (active) setError('No pudimos cargar el formulario de pago.'); });
+    }).catch(() => { if (active) setError(REBILL_LOAD_ERROR); });
     return () => { active = false; };
   }, [order, change]);
 
@@ -408,11 +433,13 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
           {!order && !showingChange && (!needsRecovery || replaceSubscription) && catalog?.plans?.length > 0 && <>
             <div className="subscription-checkout__plans" role="group" aria-label="Plan de Gymhour">
               {catalog.plans.map(item => <button key={item.code} type="button"
-                className={`subscription-checkout__plan-card${selected === item.code ? ' selected' : ''}${item.tierCode === 'PRO' ? ' subscription-checkout__plan-card--pro' : ''}`}
+                className={`subscription-checkout__plan-card${selected === item.code ? ' selected' : ''}${catalog.billing?.state === 'PAID' && catalog.billing?.planCode === item.code ? ' subscription-checkout__plan-card--current' : ''}${item.tierCode === 'PRO' ? ' subscription-checkout__plan-card--pro' : ''}`}
                 onClick={() => { setSelected(item.code); setError(''); }} aria-pressed={selected === item.code}
                 disabled={Boolean(catalog.billing?.scheduledPlanCode)
                   && (activePaid || item.code !== catalog.billing.scheduledPlanCode)}>
-                <span className="subscription-checkout__plan-heading"><span>{item.tierLabel}</span>{item.tierCode === 'PRO' && <span className="subscription-checkout__plan-badge">Más completo</span>}</span>
+                <span className="subscription-checkout__plan-heading"><span>{item.tierLabel}</span>{catalog.billing?.state === 'PAID' && catalog.billing?.planCode === item.code
+                  ? <span className="subscription-checkout__plan-badge subscription-checkout__plan-badge--current"><Check size={13} strokeWidth={2} aria-hidden="true" /> Tu plan</span>
+                  : item.tierCode === 'PRO' && <span className="subscription-checkout__plan-badge">Más completo</span>}</span>
                 <strong className="subscription-checkout__plan-price">{money(item.amountArs)}<small>/mes</small></strong>
                 <span className="subscription-checkout__plan-limit">Hasta {item.maxUsers} socios activos</span>
                 <span className="subscription-checkout__plan-divider" />
@@ -483,11 +510,11 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
           </div>}
           {showingChange && catalog && change.amountArs > 0 && change.status !== 'PAYMENT_CONFIRMED' && !changePaymentId && <div className="subscription-checkout__rebill">
             <p>Se cobra una sola vez el proporcional. La próxima cuota mensual será de {money(catalog?.plans?.find(item => item.code === change.toPlanCode)?.amountArs || 0)}.</p>
-            <rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey}
+            <RebillCheckoutShell checkoutRef={checkoutRef} failed={error === REBILL_LOAD_ERROR}><rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey}
               instant-product={JSON.stringify({ name: [{ language: 'es', text: 'Gymhour · ajuste proporcional de plan' }],
                 amount: change.amountArs, currency: 'ARS', metadata: { gymhourPlanChangeId: change.id } })}
               customer-information={JSON.stringify({ email: user.email })} one-click-checkout={catalog.billing.paymentMethod === 'CARD' ? 'true' : 'false'} language="es"
-              display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: catalog.billing.paymentMethod === 'CARD' ? ['cash', 'bank_transfer'] : ['card', 'cash'] })} />
+              display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: catalog.billing.paymentMethod === 'CARD' ? ['cash', 'bank_transfer'] : ['card', 'cash'] })} /></RebillCheckoutShell>
             {changeTransferPending && <>
               <p>Cuando se acredite la transferencia, el nuevo plan se aplica solo. Puede demorar unos minutos.</p>
               <button type="button" className="subscription-checkout__primary" disabled={busy} onClick={() => verifyChangeTransfer()}>
@@ -514,11 +541,11 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
           </div>}
           {order && method === 'TRANSFER' && <div className="subscription-checkout__rebill">
             <p>Seguí las instrucciones para transferir {money(order.amountArs)}. Usá el email <strong>{user.email}</strong>.</p>
-            {!paymentIds && <rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey}
+            {!paymentIds && <RebillCheckoutShell checkoutRef={checkoutRef} failed={error === REBILL_LOAD_ERROR}><rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey}
               instant-product={JSON.stringify({ name: [{ language: 'es', text: `Gymhour ${plan?.tierLabel || ''} ${plan?.periodLabel || ''}`.trim() }],
                 amount: order.amountArs, currency: 'ARS', metadata: { gymhourOrderId: order.id } })}
               customer-information={JSON.stringify({ email: user.email })} one-click-checkout="false" language="es"
-              display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: ['card', 'cash'] })} />}
+              display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: ['card', 'cash'] })} /></RebillCheckoutShell>}
             {transferPending && !paymentIds && <>
               <p>Cuando se acredite la transferencia, el acceso se habilita solo. Puede demorar unos minutos.</p>
               <button type="button" className="subscription-checkout__primary" disabled={busy} onClick={() => verifyTransfer()}>
@@ -533,9 +560,9 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
           </div>}
           {order && method === 'CARD' && planId && <div className="subscription-checkout__rebill">
             <p>Usá el mismo email de tu cuenta Gymhour: <strong>{user.email}</strong>.</p>
-            <rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey} plan-id={planId}
+            <RebillCheckoutShell checkoutRef={checkoutRef} failed={error === REBILL_LOAD_ERROR}><rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey} plan-id={planId}
               customer-information={JSON.stringify({ email: user.email })} one-click-checkout="false" language="es"
-              display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: ['cash', 'bank_transfer'] })} />
+              display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: ['cash', 'bank_transfer'] })} /></RebillCheckoutShell>
             {busy && <p>Confirmando tu pago…</p>}
             {paymentIds && error && <button type="button" className="subscription-checkout__primary" onClick={() => { setError(''); setPaymentIds({ ...paymentIds }); }}>Reintentar confirmación</button>}
           </div>}

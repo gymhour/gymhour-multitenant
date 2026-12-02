@@ -58,6 +58,9 @@ it('usa el ID del plan recurrente preparado por el backend', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /Continuar con la compra segura/i }));
   await waitFor(() => expect(document.querySelector('rebill-checkout')).toBeTruthy());
   const checkout = document.querySelector('rebill-checkout');
+  expect(screen.getByRole('status').textContent).toBe('Preparando el pago seguro…');
+  fireEvent(checkout, new Event('ready'));
+  expect(screen.queryByText('Preparando el pago seguro…')).toBeNull();
   expect(checkout.getAttribute('plan-id')).toBe('test_pln_123');
   expect(checkout.getAttribute('instant-plan')).toBeNull();
   expect(checkout.getAttribute('one-click-checkout')).toBe('false');
@@ -87,6 +90,7 @@ it('muestra el proporcional y prepara un único cobro al subir de Esencial a Pro
   } } });
   renderExpired('ADMIN');
   fireEvent.click(await screen.findByRole('button', { name: /Pro.*99.999/i }));
+  expect(screen.getByRole('button', { name: /Esencial.*Tu plan.*49.999/i })).toBeTruthy();
   expect(await screen.findByText(/Tu pago de Esencial ya cubre parte.*25.000/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /Mejorar a Pro/i }));
   await waitFor(() => expect(document.querySelector('rebill-checkout')).toBeTruthy());
@@ -139,6 +143,7 @@ it('muestra Pro activo y Esencial como próximo plan cuando la baja ya está pro
     ] } });
   renderExpired('ADMIN');
   expect(await screen.findByText(/Tu cambio a Esencial está programado/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Pro.*Tu plan.*99.999/i })).toBeTruthy();
   expect(screen.getByText(/Conservás Pro hasta el/)).toBeTruthy();
   expect(apiClient.get).toHaveBeenCalledWith('/billing/catalog');
   expect(apiClient.get).toHaveBeenCalledTimes(1);
