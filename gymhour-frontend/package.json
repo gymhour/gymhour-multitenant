@@ -28,6 +28,7 @@
     "react-toastify": "^11.0.2",
     "rebill": "^1.17.43",
     "recharts": "^2.15.1",
+    "serve": "^14.2.8",
     "web-vitals": "^2.1.4",
     "xlsx": "^0.18.5"
   },
@@ -35,6 +36,7 @@
     "start": "react-scripts start",
     "build": "CI=false react-scripts build",
     "build:platform": "REACT_APP_APP_MODE=platform CI=false react-scripts build",
+    "serve": "serve -s build -l ${PORT:-3000}",
     "test": "react-scripts test",
     "eject": "react-scripts eject"
   },

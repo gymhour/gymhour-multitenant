@@ -198,10 +198,18 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       if (status === 202) { if (active) setError('La transferencia sigue pendiente. Podés verificarla nuevamente cuando se acredite.'); return; }
       return finishPayment(data?.paidUntil);
     })
-      .catch(err => { if (active) setError(err.response?.data?.message || 'El pago se procesó, pero todavía no pudimos confirmar el acceso. Reintentá la confirmación.'); })
+      .catch(err => {
+        if (!active) return;
+        setError(err.response?.data?.message || 'El pago se procesó, pero todavía no pudimos confirmar el acceso. Reintentá la confirmación.');
+        // La transferencia venció o se rechazó en Rebill: se vuelve a mostrar el checkout para generar otra.
+        if (err.response?.data?.code === 'TRANSFER_NOT_COMPLETED') {
+          sessionStorage.removeItem(pendingKey);
+          setBusy(false); setTransferPending(false); setPaymentIds(null);
+        }
+      })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
-  }, [paymentIds, order, method, finishPayment]);
+  }, [paymentIds, order, method, finishPayment, pendingKey]);
 
   const verifyTransfer = useCallback(async (silent = false) => {
     if (!order || verifyingTransfer.current) return;
@@ -212,12 +220,17 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       if (status === 202) { if (!silent) setError(data?.message || 'Todavía no recibimos la transferencia.'); return; }
       await finishPayment(data?.paidUntil);
     } catch (err) {
-      if (!silent) setError(err.response?.data?.message || 'No pudimos verificar la transferencia. Intentá de nuevo.');
+      if (err.response?.data?.code === 'TRANSFER_NOT_COMPLETED') {
+        // La transferencia venció o se rechazó: se deja de esperar y queda el checkout para generar otra.
+        sessionStorage.removeItem(pendingKey);
+        setTransferPending(false);
+        setError(err.response.data.message);
+      } else if (!silent) setError(err.response?.data?.message || 'No pudimos verificar la transferencia. Intentá de nuevo.');
     } finally {
       verifyingTransfer.current = false;
       if (!silent) setBusy(false);
     }
-  }, [order, finishPayment]);
+  }, [order, finishPayment, pendingKey]);
 
   useEffect(() => {
     if (!transferPending || confirmed) return undefined;
@@ -483,8 +496,8 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
               } catch (err) { setError(err.response?.data?.message || 'No pudimos completar el cambio.'); }
               finally { setBusy(false); }
             }}>{busy ? 'Verificando…' : change.amountArs > 0 ? 'Completar cambio de plan' : 'Completar programación'}</button>}
-          {order && !paymentIds && <button className="subscription-checkout__back" type="button" onClick={() => {
-            setOrder(null); setPlanId(null); setTransferPending(false); setError(''); sessionStorage.removeItem(pendingKey);
+          {order && (!paymentIds || method === 'TRANSFER') && <button className="subscription-checkout__back" type="button" disabled={busy} onClick={() => {
+            setOrder(null); setPlanId(null); setTransferPending(false); setPaymentIds(null); setError(''); sessionStorage.removeItem(pendingKey);
           }}>← Elegir otro medio o plan</button>}
           {order && <div className="subscription-checkout__summary">
             <div><span>Plan seleccionado</span><strong>{plan?.tierLabel || order.planCode} · Mensual</strong></div>
@@ -503,8 +516,11 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
                 {busy ? 'Verificando…' : 'Ya transferí, verificar ahora'}
               </button>
             </>}
-            {paymentIds && <button type="button" className="subscription-checkout__primary" disabled={busy}
-              onClick={() => { setError(''); setPaymentIds({ ...paymentIds }); }}>Verificar acreditación</button>}
+            {paymentIds && <>
+              <p>Si ya transferiste, esperá la acreditación antes de pagar de otra forma: si no, se cobra dos veces.</p>
+              <button type="button" className="subscription-checkout__primary" disabled={busy}
+                onClick={() => { setError(''); setPaymentIds({ ...paymentIds }); }}>Verificar acreditación</button>
+            </>}
           </div>}
           {order && method === 'CARD' && planId && <div className="subscription-checkout__rebill">
             <p>Usá el mismo email de tu cuenta Gymhour: <strong>{user.email}</strong>.</p>

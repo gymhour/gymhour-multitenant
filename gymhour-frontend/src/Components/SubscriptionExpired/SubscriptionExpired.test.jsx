@@ -266,6 +266,33 @@ it('con transferencia espera la acreditación en lugar de mostrar un error', asy
   expect(onPaid).toHaveBeenCalled();
 });
 
+it('si la transferencia guardada venció, vuelve a mostrar el checkout para generar otra', async () => {
+  const order = { id: 'order_T', planCode: 'ESSENTIAL_MONTHLY', method: 'TRANSFER', amountArs: 49999, months: 1,
+    status: 'PENDING', rebillPaymentId: 'test_pay_vencido' };
+  apiClient.get.mockResolvedValue({ data: { ...recoveryCatalog({ state: 'EXPIRED' }).data, order } });
+  apiClient.post.mockRejectedValue({ response: { status: 409, data: { code: 'TRANSFER_NOT_COMPLETED',
+    message: 'La transferencia no se completó en Rebill (venció o fue rechazada). Generá una nueva para pagar.' } } });
+  renderExpired('ADMIN');
+  expect((await screen.findByRole('alert')).textContent).toMatch(/no se completó/);
+  expect(apiClient.post).toHaveBeenCalledWith('/billing/orders/order_T/confirm-transfer', { paymentId: 'test_pay_vencido' });
+  await waitFor(() => expect(document.querySelector('rebill-checkout')).toBeTruthy());
+  expect(screen.queryByRole('button', { name: 'Verificar acreditación' })).toBeNull();
+  expect(screen.getByRole('button', { name: /Elegir otro medio o plan/i })).toBeTruthy();
+});
+
+it('mientras espera una transferencia deja elegir otro medio, con el aviso de no pagar dos veces', async () => {
+  const order = { id: 'order_T', planCode: 'ESSENTIAL_MONTHLY', method: 'TRANSFER', amountArs: 49999, months: 1,
+    status: 'PENDING', rebillPaymentId: 'test_pay_pendiente' };
+  apiClient.get.mockResolvedValue({ data: { ...recoveryCatalog({ state: 'EXPIRED' }).data, order } });
+  apiClient.post.mockResolvedValue({ status: 202, data: { status: 'PENDING' } });
+  renderExpired('ADMIN');
+  expect(await screen.findByRole('button', { name: 'Verificar acreditación' })).toBeTruthy();
+  expect(screen.getByText(/esperá la acreditación antes de pagar de otra forma/)).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole('button', { name: /Elegir otro medio o plan/i }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: /Elegir otro medio o plan/i }));
+  expect(await screen.findByRole('button', { name: /Continuar con la compra segura/i })).toBeTruthy();
+});
+
 it('con tarjeta sin suscripción sigue avisando que no vuelva a pagar', async () => {
   await purchase('CARD', { status: 200, data: {} });
   approve({ paymentId: 'test_pay_1', status: 'approved' });

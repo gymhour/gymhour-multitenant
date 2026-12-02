@@ -221,6 +221,35 @@ function BillingOrders({ tenant }) {
   </section>;
 }
 
+const ROLE_LABELS = { ADMIN: 'Administrador', TRAINER: 'Entrenador', STUDENT: 'Socio' };
+
+function TrialLogins({ tenantId }) {
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setData(null);
+    setError('');
+    platformApi.get(`/platform/tenants/${tenantId}/trial-logins`, { params: { page, pageSize: 25 } })
+      .then(({ data: result }) => { if (active) setData(result); })
+      .catch(requestError => { if (active) setError(errorMessage(requestError)); });
+    return () => { active = false; };
+  }, [tenantId, page, retry]);
+  return <section className="platform-panel platform-trial-logins" aria-label="Ingresos durante la prueba">
+    <div className="platform-section-heading"><div><h2>Ingresos durante la prueba</h2><p>Accesos exitosos desde que se activó el registro.</p></div>{data && <span>{number(data.total)} ingresos</span>}</div>
+    {!data && !error && <p className="platform-muted" role="status">Cargando ingresos…</p>}
+    {error && <p className="platform-warning" role="alert">{error} <button type="button" className="platform-row-link" onClick={() => setRetry(current => current + 1)}>Reintentar</button></p>}
+    {data && <>
+      {data.users.length > 0 && <div className="platform-trial-summary"><h3>Por usuario</h3><div className="platform-table-wrap"><table><thead><tr><th>Usuario</th><th>Rol</th><th>Ingresos</th><th>Último ingreso</th></tr></thead><tbody>{data.users.map(user => <tr key={user.userId}><td data-label="Usuario"><strong>{user.name || user.email}</strong>{user.name && <small>{user.email}</small>}</td><td data-label="Rol">{ROLE_LABELS[user.role] || '—'}</td><td data-label="Ingresos">{number(user.count)}</td><td data-label="Último ingreso">{date(user.lastLoginAt)}</td></tr>)}</tbody></table></div></div>}
+      <h3>Todos los ingresos</h3>
+      {data.items.length === 0 ? <p className="platform-muted">Todavía no hay ingresos registrados durante la prueba.</p> : <div className="platform-table-wrap"><table><thead><tr><th>Fecha y hora</th><th>Usuario</th><th>Rol</th></tr></thead><tbody>{data.items.map(item => <tr key={item.id}><td data-label="Fecha y hora">{date(item.createdAt)}</td><td data-label="Usuario"><strong>{item.userName || item.userEmail}</strong>{item.userName && <small>{item.userEmail}</small>}</td><td data-label="Rol">{ROLE_LABELS[item.role] || item.role}</td></tr>)}</tbody></table></div>}
+      {data.pagination.pages > 1 && <div className="platform-pagination"><button disabled={page <= 1} onClick={() => setPage(current => current - 1)}>Anterior</button><span>Página {page} de {data.pagination.pages}</span><button disabled={page >= data.pagination.pages} onClick={() => setPage(current => current + 1)}>Siguiente</button></div>}
+    </>}
+  </section>;
+}
+
 function TenantDetail() {
   const { id } = useParams(); const navigate = useNavigate();
   const [tenant, setTenant] = useState(null); const [dialog, setDialog] = useState(null);
@@ -234,6 +263,7 @@ function TenantDetail() {
     <div className="platform-detail-head"><StatusPill status={tenant.status}/><BillingPill billing={tenant.billing}/><span>Creado {date(tenant.createdAt)}</span><span>Última actividad {date(tenant.lastActivityAt)}</span></div>
     {tenant.status === 'SUSPENDED' && <div className="platform-warning"><strong>Suspendido:</strong> {tenant.suspensionReason} · {date(tenant.suspendedAt)}</div>}
     <div className="platform-grid"><section className="platform-panel"><h2>Contacto y configuración</h2><dl><dt>Email</dt><dd>{tenant.settings?.contactEmail || '—'}</dd><dt>Teléfono</dt><dd>{tenant.settings?.contactPhone || '—'}</dd><dt>Ubicación</dt><dd>{tenant.settings?.location || '—'}</dd><dt>Onboarding</dt><dd>{tenant.settings?.onboardingCompleted ? 'Completo' : 'Pendiente'}</dd></dl></section><section className="platform-panel"><h2>Administradores del gimnasio</h2>{tenant.users.map(admin => <div className="platform-event" key={admin.ID_Usuario}><strong>{[admin.nombre, admin.apellido].filter(Boolean).join(' ') || 'Sin nombre'}</strong><span>{admin.email}</span><small>{admin.estado ? 'Activo' : 'Inactivo'}</small></div>)}</section></div>
+    {tenant.billing?.state === 'TRIAL' && <TrialLogins tenantId={tenant.id} />}
     <section className="platform-panel platform-billing-panel"><div><h2>Suscripción</h2><p>Estado: {BILLING_LABELS[tenant.billing?.state] || 'Sin estado'}</p><p>Fin de prueba: {billingDate(tenant.billing?.trialEndsAt)}</p><p>Acceso pago hasta: {billingDate(tenant.billing?.paidUntil)}</p><p>Débito automático: {tenant.liveSubscriptionStatus || 'No'}</p><p>Cobros a socios con Mercado Pago: {tenant.mercadoPago ? `${MP_STATUS_LABELS[tenant.mercadoPago.status] || tenant.mercadoPago.status}${tenant.mercadoPago.nickname ? ` como ${tenant.mercadoPago.nickname}` : ''} · ${tenant.mercadoPago.activeDebits} débitos de socios${tenant.mercadoPago.liveMode === false ? ' · cuenta de prueba' : ''}` : 'No conectado'}</p></div><div>{tenant.liveSubscriptionStatus && <button onClick={() => setDialog('cancel-subscription')}>Cancelar suscripción</button>} <button onClick={() => setDialog('billing')}>Registrar período pago</button></div></section>
     <BillingOrders tenant={tenant} />
     <section className="platform-danger-zone"><div><h2>Administración del estado</h2><p>Estas acciones afectan inmediatamente el acceso del gimnasio.</p></div><div>{tenant.status === 'ACTIVE' ? <button onClick={() => setDialog('suspend')}>Suspender</button> : <button onClick={() => setDialog('activate')}>Reactivar</button>}<button className="danger-button" onClick={() => setDialog('delete')}><Trash2 size={17}/>Eliminar definitivamente</button></div></section>
