@@ -18,7 +18,8 @@ it('muestra la página difuminada y el acceso a planes sin montar contenido rest
     <div>Contenido privado</div>
   </PlanFeatureGate></MemoryRouter>);
   expect(screen.getByRole('heading', { name: 'Asistente con IA' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: /Ver planes/i }).getAttribute('href')).toBe('/admin/suscripcion');
+  expect(screen.getByRole('link', { name: /Mejorar a Pro/i }).getAttribute('href')).toBe('/admin/suscripcion?plan=PRO_MONTHLY');
+  expect(screen.getByText('Borradores de rutinas en segundos')).toBeTruthy();
   expect(screen.queryByText('Contenido privado')).toBeNull();
 });
 

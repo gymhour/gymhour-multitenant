@@ -1,11 +1,39 @@
-.plan-locked{position:sticky;top:0;display:flex;align-items:center;justify-content:center;align-self:flex-start;flex:1;min-width:0;width:auto;height:100dvh;min-height:0;padding:32px;overflow:hidden;background:#f7f7f5;font-family:inherit}
-.plan-locked__preview{position:absolute;inset:32px;max-width:1200px;margin:auto;padding:28px;border:1px solid #e8e7e5;border-radius:20px;background:#fff;filter:blur(7px);opacity:.8;transform:scale(1.025);pointer-events:none}
-.plan-locked__preview-top{display:flex;gap:10px;padding-bottom:26px;border-bottom:1px solid #eee}.plan-locked__preview-top span{width:70px;height:12px;border-radius:8px;background:#dededb}.plan-locked__preview-top span:first-child{width:160px;background:#d7b9af}
-.plan-locked__preview-title{width:36%;height:32px;margin:36px 0 16px;border-radius:8px;background:#d9d9d7}.plan-locked__preview-subtitle{width:58%;height:15px;border-radius:8px;background:#e6e6e4}
-.plan-locked__preview-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:42px 0}.plan-locked__preview-grid span{height:120px;border:1px solid #e6e6e3;border-radius:14px;background:#faf9f8}.plan-locked__preview-table{display:grid;gap:15px}.plan-locked__preview-table span{height:48px;border-radius:9px;background:#ededeb}
-.plan-locked__veil{position:absolute;inset:0;background:linear-gradient(135deg,rgba(247,247,245,.28),rgba(247,247,245,.78))}
-.plan-locked__card{position:relative;z-index:1;width:min(100%,470px);margin:auto;padding:36px;border:1px solid #e9e4df;border-radius:20px;background:#fff;box-shadow:0 24px 70px rgba(24,22,21,.11);text-align:center;text-transform:none;letter-spacing:normal}
-.plan-locked__eyebrow{display:inline-flex;align-items:center;gap:7px;color:#b74632;font-size:13px;font-weight:600;text-transform:none;letter-spacing:normal}
-.plan-locked__card h1{margin:17px 0 12px;color:#25211f;font-size:clamp(25px,4vw,34px);font-weight:600;letter-spacing:normal;text-transform:none}.plan-locked__card p{margin:0 auto;color:#6b6663;font-size:15px;line-height:1.65;text-transform:none;letter-spacing:normal}
-.plan-locked__action{display:inline-flex;align-items:center;justify-content:center;gap:8px;margin-top:26px;padding:12px 21px;border-radius:10px;background:#d64832;color:#fff;font-weight:600;text-decoration:none}.plan-locked__action:hover{background:#ba3d2b;color:#fff}.plan-locked__card .plan-locked__staff-note{margin-top:20px;font-size:14px}
-@media(max-width:600px){.plan-locked{padding:18px}.plan-locked__preview{inset:14px}.plan-locked__card{padding:30px 24px}}
+/* Página o sección de una función Pro bloqueada: vista previa difuminada y una tarjeta que invita a mejorar. */
+.plan-locked-page { position: sticky; top: 0; display: flex; align-self: flex-start; flex: 1; min-width: 0; height: 100dvh; padding: 32px; overflow: hidden; }
+.plan-locked { position: relative; display: flex; align-items: center; justify-content: center; flex: 1; min-width: 0; min-height: 100%; overflow: hidden; border-radius: 12px; font-family: inherit; }
+.plan-locked--inline { min-height: 0; padding: 32px 16px; border: 1px solid var(--border-color); }
+
+.plan-locked__preview { position: absolute; inset: 0; padding: 28px; border: 1px solid var(--border-color); border-radius: 12px; background: var(--background-color-distinct); filter: blur(6px); opacity: .7; transform: scale(1.02); pointer-events: none; }
+.plan-locked--inline .plan-locked__preview { border: 0; padding: 20px; }
+.plan-locked__preview span, .plan-locked__preview div:not(.plan-locked__preview-top):not(.plan-locked__preview-grid):not(.plan-locked__preview-table) { background: var(--border-color); }
+.plan-locked__preview-top { display: flex; gap: 10px; padding-bottom: 24px; border-bottom: 1px solid var(--border-color); }
+.plan-locked__preview-top span { width: 72px; height: 12px; border-radius: 6px; }
+.plan-locked__preview-top span:first-child { width: 160px; background: var(--background-hover-color) !important; }
+.plan-locked__preview-title { width: 36%; height: 28px; margin: 32px 0 14px; border-radius: 6px; }
+.plan-locked__preview-subtitle { width: 58%; height: 14px; border-radius: 6px; }
+.plan-locked__preview-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 36px 0; }
+.plan-locked__preview-grid span { height: 112px; border-radius: 8px; }
+.plan-locked__preview-table { display: grid; gap: 14px; }
+.plan-locked__preview-table span { height: 44px; border-radius: 6px; }
+
+.plan-locked__veil { position: absolute; inset: 0; background: var(--background-color); opacity: .55; }
+
+.plan-locked__card { position: relative; z-index: 1; width: min(100%, 460px); padding: 32px; border: 1px solid var(--border-color); border-radius: 12px; background: var(--background-color); color: var(--text-color); text-align: center; }
+.plan-locked__eyebrow { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: var(--background-hover-color); color: var(--primary-color); font-size: 13px; font-weight: 500; }
+.plan-locked__card h1, .plan-locked__card h3 { margin: 16px 0 10px; color: var(--text-color); font-size: clamp(22px, 3.4vw, 28px); font-weight: 500; letter-spacing: -0.01em; text-transform: none; }
+.plan-locked--inline .plan-locked__card h3 { font-size: 20px; }
+.plan-locked__card p { margin: 0 auto; color: var(--text-color-distinct); font-size: 15px; line-height: 1.6; }
+.plan-locked__benefits { display: grid; gap: 8px; margin: 20px auto 0; padding: 0; list-style: none; text-align: left; width: fit-content; max-width: 100%; }
+.plan-locked__benefits li { display: flex; align-items: flex-start; gap: 8px; color: var(--text-color); font-size: 14px; line-height: 1.45; }
+.plan-locked__benefits svg { flex: none; margin-top: 2px; color: var(--primary-color); }
+.plan-locked__action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin-top: 24px; padding: 11px 20px; border-radius: 8px; background: var(--primary-color); color: #fff; font-size: 15px; font-weight: 500; text-decoration: none; transition: background-color 150ms ease; }
+.plan-locked__action:hover { background: var(--primary-color-hover); color: #fff; }
+.plan-locked__action:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+.plan-locked__card .plan-locked__staff-note { margin-top: 20px; font-size: 14px; }
+
+@media (max-width: 600px) {
+  .plan-locked-page { padding: 16px; }
+  .plan-locked__card { padding: 26px 20px; }
+  .plan-locked__preview-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { .plan-locked__action { transition: none; } }

@@ -30,10 +30,13 @@ it('conecta la cuenta yendo a la autorización de Mercado Pago', async () => {
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith('https://auth.mercadopago.com/authorization?x=1'));
 });
 
-it('sin el plan Pro ofrece ver los planes', async () => {
+it('sin el plan Pro la muestra bloqueada e invita a mejorar a Pro', async () => {
   apiService.getMercadoPagoConnection.mockResolvedValue({ ...base, featureEnabled: false });
   renderConnection();
-  expect(await screen.findByText('Disponible en el plan Pro')).toBeTruthy();
+  expect(await screen.findByText('Disponible en Pro')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Cobros con Mercado Pago', level: 3 })).toBeTruthy();
+  expect(screen.getByText('Débito automático mensual')).toBeTruthy();
+  expect(screen.getByRole('link', { name: /Mejorar a Pro/ }).getAttribute('href')).toBe('/admin/suscripcion?plan=PRO_MONTHLY');
   expect(screen.queryByRole('button', { name: /Conectar/ })).toBeNull();
 });
 

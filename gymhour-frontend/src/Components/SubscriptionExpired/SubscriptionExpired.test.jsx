@@ -443,3 +443,22 @@ it('"Cerrar" lleva al inicio si no hay una página anterior de la app', async ()
   fireEvent.click(await screen.findByRole('button', { name: 'Cerrar' }));
   expect(screen.getByText('en /admin/inicio')).toBeTruthy();
 });
+
+it('"Mejorar a Pro" abre los planes con Pro elegido y su proporcional', async () => {
+  apiClient.get.mockImplementation(url => Promise.resolve({ data: url.includes('quote')
+    ? { amountArs: 25000, adjustment: 'CHARGE', method: 'CARD', nextAmountArs: 99999, periodEnd: '2026-11-30T00:00:00Z' }
+    : { activeStudents: 42, rebillPublicKey: 'pk_test', offer: { kind: 'SELF_SERVICE' },
+      billing: { state: 'PAID', planCode: 'ESSENTIAL_MONTHLY', paymentMethod: 'CARD' },
+      plans: [
+        { code: 'ESSENTIAL_MONTHLY', tierCode: 'ESSENTIAL', tierLabel: 'Esencial', maxUsers: 100, amountArs: 49999, months: 1, cardAvailable: true },
+        { code: 'PRO_MONTHLY', tierCode: 'PRO', tierLabel: 'Pro', maxUsers: 200, amountArs: 99999, months: 1, cardAvailable: true },
+      ] } }));
+  useAuth.mockReturnValue({ user: { role: 'ADMIN', email: 'admin@example.com' }, tenant: { name: 'Gimnasio Norte', slug: 'gimnasio-norte' }, refresh: jest.fn() });
+  window.history.pushState({}, '', '/admin/suscripcion?plan=PRO_MONTHLY');
+  try {
+    render(<MemoryRouter initialEntries={['/admin/suscripcion?plan=PRO_MONTHLY']}><SubscriptionExpired plansPage /></MemoryRouter>);
+    expect(await screen.findByText(/Tu pago de Esencial ya cubre parte.*25.000/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Pro.*99.999/i }).getAttribute('aria-pressed')).toBe('true');
+    expect(apiClient.get).toHaveBeenCalledWith('/billing/plan-change/quote', { params: { planCode: 'PRO_MONTHLY' } });
+  } finally { window.history.pushState({}, '', '/'); }
+});

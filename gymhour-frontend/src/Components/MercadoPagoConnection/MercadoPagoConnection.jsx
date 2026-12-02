@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Link2, Wallet } from 'lucide-react';
 import { toast } from 'react-toastify';
 import apiService from '../../services/apiService';
 import ConfirmationPopup from '../utils/ConfirmationPopUp/ConfirmationPopUp';
+import { PlanLockedPanel } from '../PlanFeatureGate/PlanFeatureGate';
 import './MercadoPagoConnection.css';
 
 // Conexión del gimnasio con su cuenta de Mercado Pago (OAuth). Ver gymhour-backend/MERCADOPAGO.md.
@@ -93,13 +94,7 @@ export default function MercadoPagoConnection({ index = '05' }) {
         {!status && !loadError && <p className="mp-connection-muted">Cargando…</p>}
         {loadError && <p className="mp-connection-muted">{loadError}</p>}
 
-        {status && !status.featureEnabled && (
-          <div className="mp-connection-card">
-            <strong>Disponible en el plan Pro</strong>
-            <span>Con el plan Pro, tus socios pagan sus cuotas online y pueden adherirse al débito automático.</span>
-            <Link className="mp-connection-link" to="/admin/suscripcion">Ver planes</Link>
-          </div>
-        )}
+        {status && !status.featureEnabled && <PlanLockedPanel feature="MEMBER_PAYMENTS" role="ADMIN" inline />}
 
         {status?.featureEnabled && !status.configured && (
           <div className="mp-connection-card">

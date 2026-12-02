@@ -120,8 +120,12 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
     apiClient.get('/billing/catalog').then(({ data }) => {
       if (active) {
         setCatalog(data);
-        const initialPlanCode = data.billing?.state === 'PAID' ? data.billing?.planCode
-          : data.billing?.scheduledPlanCode || data.billing?.planCode;
+        // "Mejorar a Pro" llega con ?plan=PRO_MONTHLY: se abre con ese plan elegido y su proporcional.
+        const requestedPlanCode = plansPage && !data.billing?.scheduledPlanCode
+          ? new URLSearchParams(window.location.search).get('plan') : null;
+        const initialPlanCode = data.plans?.some(item => item.code === requestedPlanCode) ? requestedPlanCode
+          : data.billing?.state === 'PAID' ? data.billing?.planCode
+            : data.billing?.scheduledPlanCode || data.billing?.planCode;
         setSelected(data.plans?.find(item => item.code === initialPlanCode)?.code || data.plans?.[0]?.code || null);
         if (!data.plans?.[0]?.cardAvailable || data.billingCreditArs > 0) setMethod('TRANSFER');
         if (data.order?.status === 'PENDING' && data.order.method === 'TRANSFER'
@@ -166,7 +170,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       }
     }).catch(() => { if (active) setError('No pudimos cargar los planes. Intentá actualizar la página.'); });
     return () => { active = false; };
-  }, [admin, pendingKey, changeKey]);
+  }, [admin, pendingKey, changeKey, plansPage]);
 
   useEffect(() => {
     if (catalog?.billing?.state !== 'PAID' || catalog?.billing?.inGrace || catalog?.billing?.scheduledPlanCode
