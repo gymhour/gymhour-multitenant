@@ -208,6 +208,7 @@ const EjercicioForm = ({ fromAdmin, fromEntrenador }) => {
                 height='315'
                 src={`https://www.youtube.com/embed/${youtubeId}`}
                 frameBorder='0'
+                referrerPolicy='strict-origin-when-cross-origin'
                 allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture'
                 allowFullScreen
               />

@@ -109,7 +109,7 @@ const Onboarding = () => {
                   <div className="onboarding-fields onboarding-fields--simple">
                     <label className="onboarding-field"><span>Nombre del gimnasio</span><input name="name" value={form.name} onChange={change} placeholder="Ej. Distrito Fitness" minLength="3" required /></label>
                     <label className="onboarding-field"><span>Nombre y apellido</span><input name="fullName" value={fullName} onChange={event => setFullName(event.target.value)} placeholder="Tu nombre y apellido" autoComplete="name" required /></label>
-                    <label className="onboarding-field"><span>Número de celular</span><span className="input-with-icon"><Phone size={15} /><input name="contactPhone" value={form.contactPhone} onChange={change} placeholder="+54 9 351 000 0000" type="tel" autoComplete="tel" minLength="6" required /></span><span className="onboarding-field__hint">Lo usaremos para validar tu identidad por seguridad.</span></label>
+                    <label className="onboarding-field"><span>Número de celular</span><span className="input-with-icon"><Phone size={15} /><input name="contactPhone" value={form.contactPhone} onChange={change} placeholder="+54 9 351 000 0000" type="tel" autoComplete="tel" minLength="6" required /></span><span className="onboarding-field__hint">Te contactaremos a este número para verificar tu identidad. Si el número no existe, daremos de baja tu cuenta automáticamente.</span></label>
                   </div>
                 </div>
                 {error && <div className="onboarding-error" role="alert">{error}</div>}

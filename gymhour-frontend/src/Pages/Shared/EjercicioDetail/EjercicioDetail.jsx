@@ -81,6 +81,7 @@ const EjercicioDetail = ({ fromAdmin, fromEntrenador, fromAlumno }) => {
                             src={`https://www.youtube-nocookie.com/embed/${videoId}`}
                             title={ejercicio.nombre}
                             frameBorder="0"
+                            referrerPolicy="strict-origin-when-cross-origin"
                             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                             allowFullScreen
                         />
