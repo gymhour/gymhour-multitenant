@@ -62,6 +62,10 @@ vi.mock('../src/services/mercadoPago.service.js', async importOriginal => {
       return { ...mpState.preapprovals[id] };
     },
     getAuthorizedPayment: async (token: string, id: string) => { auth(token); return found(mpState.authorized, id); },
+    searchAuthorizedPayments: async (token: string, preapprovalId: string) => {
+      auth(token);
+      return Object.values(mpState.authorized).filter((item: any) => item.preapprovalId === preapprovalId).map(item => ({ ...item }));
+    },
   };
 });
 
@@ -252,6 +256,9 @@ describe('débito automático', () => {
       vence: new Date('2027-02-05T23:59:59.999Z'), pagada: false, vencida: false } });
     at('2027-02-05T15:00:00.000Z');
     const february = mpPayment({ amount: 25000, externalReference: preapproval.externalReference });
+    // Mercado Pago lo muestra por las dos vías de la conciliación (referencia y cobros de la suscripción): se registra una vez.
+    mpState.authorized['7002'] = { id: '7002', preapprovalId, status: 'processed', amount: 25000,
+      debitDate: new Date('2027-02-05T15:00:00.000Z'), paymentId: february.id, paymentStatus: 'approved' };
     at('2027-02-06T10:00:00.000Z');
     expect(await reconcileActiveDebits(7)).toBe(1);
     expect(cuota(12)).toMatchObject({ pagada: true, referenciaPago: february.id });

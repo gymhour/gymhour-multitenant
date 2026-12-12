@@ -12,6 +12,7 @@ const CONNECTION_ERRORS = {
   CANCELADO: 'No se completó la autorización en Mercado Pago.',
   STATE_INVALID: 'La conexión venció o ya se había usado. Probá de nuevo.',
   PLAN_UPGRADE_REQUIRED: 'Los cobros con Mercado Pago están disponibles en el plan Pro.',
+  MP_INVALID_CLIENT: 'Mercado Pago no está disponible en Gymhour en este momento. Ya le avisamos al equipo: probá de nuevo más tarde.',
   MODE_MISMATCH: 'Esa cuenta de Mercado Pago no corresponde al modo de cobro de Gymhour (prueba o real).',
   ACCOUNT_CHANGE_BLOCKED: 'Hay pagos en curso o débitos activos de otra cuenta de Mercado Pago. Reconectá la misma cuenta o cancelá antes los débitos.',
 };

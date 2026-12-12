@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetFakePrisma, sharedFakePrisma as db } from './helpers/fakePrisma.js';
 
 vi.mock('../src/models/Prisma.js', async () => {
@@ -67,6 +67,59 @@ describe('a qué gimnasio corresponde cada aviso', () => {
     expect(debits.applyAuthorizedPayment).toHaveBeenCalledWith(7, expect.anything(), 'TOKEN-7', '555');
   });
 
+  describe('cobros de suscripciones sin user_id, como los manda Mercado Pago', () => {
+    const DAY = 86_400_000;
+    const debit = (tenantId: number, extra: Record<string, unknown>) => db.debitoAutomatico.create({ data: {
+      tenantId, ID_Usuario: tenantId, preapprovalId: `pre_${tenantId}000`, externalReference: `deb-ref-${tenantId}`,
+      activeKey: `${tenantId}:1`, status: 'ACTIVO', ...extra,
+    } });
+
+    it('prueba con los gimnasios que tienen un débito cobrando ahora, hasta encontrar el suyo', async () => {
+      for (const tenantId of [7, 8, 9]) await db.mercadoPagoAccount.create({ data: { tenantId, mpUserId: String(tenantId), status: 'CONNECTED' } });
+      await debit(7, { nextChargeDate: new Date(Date.now() - DAY) });
+      await debit(8, { status: 'CON_RECHAZO', nextChargeDate: new Date(Date.now() + 20 * DAY) });
+      // Cobra dentro de 20 días: no es de este aviso.
+      await debit(9, { nextChargeDate: new Date(Date.now() + 20 * DAY) });
+      debits.applyAuthorizedPayment.mockRejectedValueOnce(new MercadoPagoError(404, 'MP_NOT_FOUND')).mockResolvedValueOnce('APLICADO');
+      await expect(processMercadoPagoNotification({ topic: 'subscription_authorized_payment', resourceId: '7034803355' })).resolves.toBe('APLICADO');
+      expect(debits.applyAuthorizedPayment.mock.calls.map(call => [call[0], call[3]])).toEqual([[7, '7034803355'], [8, '7034803355']]);
+    });
+
+    it('incluye los que cobraron en los últimos 3 días y saltea los que no tienen un token utilizable', async () => {
+      await db.mercadoPagoAccount.create({ data: { tenantId: 7, mpUserId: '7', status: 'ERROR' } });
+      await db.mercadoPagoAccount.create({ data: { tenantId: 8, mpUserId: '8', status: 'CONNECTED' } });
+      await debit(7, { nextChargeDate: new Date(Date.now() - DAY) });
+      await debit(8, { nextChargeDate: new Date(Date.now() + 7 * DAY), lastChargeAt: new Date(Date.now() - DAY) });
+      debits.applyAuthorizedPayment.mockResolvedValue('RECHAZADO');
+      await expect(processMercadoPagoNotification({ topic: 'subscription_authorized_payment', resourceId: '7034803355' })).resolves.toBe('RECHAZADO');
+      expect(debits.applyAuthorizedPayment.mock.calls.map(call => call[0])).toEqual([8]);
+      expect(accounts.queueNotification).not.toHaveBeenCalled();
+    });
+
+    it('sin débitos cobrando, se ignora sin consultar a Mercado Pago', async () => {
+      await db.mercadoPagoAccount.create({ data: { tenantId: 7, mpUserId: '7', status: 'CONNECTED' } });
+      await debit(7, { status: 'CANCELADO', activeKey: null });
+      await expect(processMercadoPagoNotification({ topic: 'subscription_authorized_payment', resourceId: '7034803355' })).resolves.toBe('IGNORADO');
+      expect(accounts.withTenantToken).not.toHaveBeenCalled();
+    });
+
+    it('el endpoint procesa el aviso firmado aunque el cuerpo no traiga user_id', async () => {
+      await db.mercadoPagoAccount.create({ data: { tenantId: 7, mpUserId: '7', status: 'CONNECTED' } });
+      await debit(7, { nextChargeDate: new Date() });
+      debits.applyAuthorizedPayment.mockResolvedValue('APLICADO');
+      const ts = String(Math.floor(Date.now() / 1000));
+      const v1 = crypto.createHmac('sha256', 'webhook-secret').update(`id:7034803355;request-id:req-1;ts:${ts};`).digest('hex');
+      const res = response();
+      await mercadoPagoWebhook({
+        query: { 'data.id': '7034803355', type: 'subscription_authorized_payment' },
+        body: { action: 'created', data: { id: '7034803355' }, entity: 'authorized_payment', type: 'subscription_authorized_payment' },
+        headers: { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': 'req-1' },
+      } as any, res);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(debits.applyAuthorizedPayment).toHaveBeenCalledWith(7, expect.anything(), 'TOKEN-7', '7034803355');
+    });
+  });
+
   it('ignora tópicos desconocidos, IDs inválidos y recursos de otra cuenta', async () => {
     await expect(processMercadoPagoNotification({ topic: 'merchant_order', resourceId: '1' })).resolves.toBe('IGNORADO');
     await expect(processMercadoPagoNotification({ topic: 'payment', resourceId: '../x', reference: 'ref-checkout-0001' })).resolves.toBe('IGNORADO');
@@ -90,6 +143,16 @@ describe('a qué gimnasio corresponde cada aviso', () => {
     await db.mercadoPagoPendingNotification.create({ data: { tenantId: 7, topic: 'payment', resourceId: '1001', processedAt: null, receivedAt: new Date() } });
     await expect(processQueuedNotifications(7)).resolves.toBe(1);
     expect(db.mercadoPagoPendingNotification.rows[0].processedAt).toBeInstanceOf(Date);
+  });
+
+  it('un 429 frena la cola: los avisos quedan pendientes para la próxima corrida', async () => {
+    for (const resourceId of ['1001', '1002']) {
+      await db.mercadoPagoPendingNotification.create({ data: { tenantId: 7, topic: 'payment', resourceId, processedAt: null, receivedAt: new Date() } });
+    }
+    mp.getPayment.mockRejectedValue(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
+    await expect(processQueuedNotifications(7)).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });
+    expect(mp.getPayment).toHaveBeenCalledTimes(1);
+    expect(db.mercadoPagoPendingNotification.rows.every((row: any) => row.processedAt === null)).toBe(true);
   });
 });
 
@@ -148,21 +211,59 @@ describe('endpoint del webhook', () => {
     expect(accounts.withTenantToken).not.toHaveBeenCalled();
   });
 
-  it('sin MP_WEBHOOK_SECRET, en producción rechaza todo y fuera de producción acepta avisos sin firma', async () => {
-    const env = process.env.NODE_ENV;
-    delete process.env.MP_WEBHOOK_SECRET;
-    try {
-      process.env.NODE_ENV = 'production';
-      const rejected = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' } });
-      expect(rejected.status).toHaveBeenCalledWith(401);
-      expect(mp.getPayment).not.toHaveBeenCalled();
+  describe('sin MP_WEBHOOK_SECRET', () => {
+    const unsigned = { query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' } };
+    const saved = { ...process.env };
+    beforeEach(() => {
+      delete process.env.MP_WEBHOOK_SECRET;
+      delete process.env.MP_ALLOW_UNSIGNED_WEBHOOKS;
+      delete process.env.RAILWAY_ENVIRONMENT_NAME;
+    });
+    afterEach(() => {
+      for (const name of ['NODE_ENV', 'MP_WEBHOOK_SECRET', 'MP_ALLOW_UNSIGNED_WEBHOOKS', 'RAILWAY_ENVIRONMENT_NAME']) {
+        if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+      }
+    });
 
+    it('en producción rechaza todo, aunque esté el flag de avisos sin firma', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.MP_ALLOW_UNSIGNED_WEBHOOKS = 'true';
+      expect((await call(unsigned)).status).toHaveBeenCalledWith(401);
+      expect(mp.getPayment).not.toHaveBeenCalled();
+    });
+
+    it('si falta NODE_ENV también los rechaza: los avisos sin firma necesitan el flag explícito', async () => {
+      delete process.env.NODE_ENV;
+      expect((await call(unsigned)).status).toHaveBeenCalledWith(401);
       process.env.NODE_ENV = 'development';
-      const accepted = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' } });
-      expect(accepted.status).toHaveBeenCalledWith(200);
+      expect((await call(unsigned)).status).toHaveBeenCalledWith(401);
+      expect(mp.getPayment).not.toHaveBeenCalled();
+    });
+
+    it('en el entorno production de Railway los rechaza aunque NODE_ENV diga otra cosa', async () => {
+      process.env.NODE_ENV = 'development';
+      process.env.RAILWAY_ENVIRONMENT_NAME = 'production';
+      process.env.MP_ALLOW_UNSIGNED_WEBHOOKS = 'true';
+      expect((await call(unsigned)).status).toHaveBeenCalledWith(401);
+      expect(mp.getPayment).not.toHaveBeenCalled();
+    });
+
+    it('en local, con MP_ALLOW_UNSIGNED_WEBHOOKS=true, acepta avisos sin firma', async () => {
+      process.env.NODE_ENV = 'development';
+      process.env.MP_ALLOW_UNSIGNED_WEBHOOKS = 'true';
+      expect((await call(unsigned)).status).toHaveBeenCalledWith(200);
       expect(mp.getPayment).toHaveBeenCalled();
+    });
+  });
+
+  it('con MP_WEBHOOK_SECRET, el flag no habilita avisos sin firma', async () => {
+    process.env.MP_ALLOW_UNSIGNED_WEBHOOKS = 'true';
+    try {
+      const res = await call({ query: { ref: 'ref-checkout-0001', 'data.id': '1001', type: 'payment' } });
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(mp.getPayment).not.toHaveBeenCalled();
     } finally {
-      process.env.NODE_ENV = env;
+      delete process.env.MP_ALLOW_UNSIGNED_WEBHOOKS;
     }
   });
 });

@@ -57,6 +57,12 @@ it('avisa el resultado al volver de Mercado Pago', async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith('La conexión venció o ya se había usado. Probá de nuevo.'));
 });
 
+it('si la app de Gymhour tiene mal las credenciales, el admin ve que ya se avisó al equipo', async () => {
+  apiService.getMercadoPagoConnection.mockResolvedValue(base);
+  renderConnection('/admin/configuracion?mp=error&motivo=MP_INVALID_CLIENT');
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Mercado Pago no está disponible en Gymhour en este momento. Ya le avisamos al equipo: probá de nuevo más tarde.'));
+});
+
 it('para desconectar con débitos activos pide confirmar que se cancelan', async () => {
   apiService.getMercadoPagoConnection.mockResolvedValue({ ...base, connected: true, status: 'CONNECTED', activeDebits: 3 });
   const conflict = Object.assign(new Error('Se van a cancelar 3 débitos.'), { code: 'DEBITOS_ACTIVOS', details: { debitos: 3 } });

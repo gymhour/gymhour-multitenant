@@ -18,7 +18,7 @@ vi.mock('../src/services/planAccess.service.js', () => ({
 }));
 
 import {
-  applyPaymentUpdate, attachOnlinePayments, listAlerts, markAlertReviewed, onlinePaymentLock, settleExpiredAttempt,
+  applyPaymentUpdate, attachOnlinePayments, checkoutPayer, listAlerts, markAlertReviewed, onlinePaymentLock, settleExpiredAttempt,
   startCheckout, verifyAttempt,
 } from '../src/services/memberPayments.service.js';
 
@@ -43,6 +43,7 @@ beforeEach(async () => {
   process.env.FRONTEND_URL = 'https://app.gymhour.test';
   process.env.API_PUBLIC_URL = 'https://api.gymhour.test';
   await db.tenant.create({ data: { id: 7, name: 'Gym Test', slug: 'gym-test', status: 'ACTIVE' } });
+  await db.user.create({ data: { ID_Usuario: 1, tenantId: 7, nombre: ' Ana ', apellido: 'Pérez', email: 'Ana.Perez@Example.com', role: 'STUDENT' } });
   await db.tenantSettings.create({ data: {
     tenantId: 7, timezone: 'America/Argentina/Cordoba', recargoTipo: 'FIJO', recargoValor: 1500, recargoTope: null, recargoDiasGracia: 0,
   } });
@@ -58,6 +59,22 @@ beforeEach(async () => {
 });
 
 describe('botón de pago', () => {
+  it('datos del pagador: solo los que existen y son válidos', () => {
+    expect(checkoutPayer(null)).toBeNull();
+    expect(checkoutPayer({ nombre: '  ', apellido: null, email: 'no-es-un-email' })).toBeNull();
+    expect(checkoutPayer({ nombre: 'Ana', apellido: '', email: 'sin@dominio' })).toEqual({ name: 'Ana' });
+    expect(checkoutPayer({ nombre: 'x'.repeat(100), apellido: 'Pérez', email: 'ana@gym.com' }))
+      .toEqual({ name: 'x'.repeat(60), surname: 'Pérez', email: 'ana@gym.com' });
+  });
+
+  it('crea el checkout sin pagador si el socio no tiene datos válidos', async () => {
+    db.user.rows.length = 0;
+    await startCheckout({ tenantId: 7, userId: 1, cuotaId: 11 });
+    const body = mp.createPreference.mock.calls[0][1];
+    expect(body.payer).toBeUndefined();
+    expect(body.items[0].description).not.toContain('recargo');
+  });
+
   it('crea el checkout con el monto del servidor, sin efectivo, en un pago y con vencimiento de 10 minutos', async () => {
     const before = Date.now();
     const result = await startCheckout({ tenantId: 7, userId: 1, cuotaId: 10 });
@@ -65,6 +82,9 @@ describe('botón de pago', () => {
     const body = mp.createPreference.mock.calls[0][1];
     expect(mp.createPreference.mock.calls[0][0]).toBe('TOKEN');
     expect(body.items[0]).toMatchObject({ quantity: 1, unit_price: 26500, currency_id: 'ARS' });
+    expect(body.items[0]).toMatchObject({ category_id: 'services', description: expect.stringContaining('Cuota del gimnasio Gym Test') });
+    expect(body.items[0].description).toContain('con recargo por pago fuera de término');
+    expect(body.payer).toEqual({ name: 'Ana', surname: 'Pérez', email: 'ana.perez@example.com' });
     expect(body.payment_methods).toEqual({ excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], installments: 1 });
     expect(body.external_reference).toBe(result.ref);
     expect(body.notification_url).toBe(`https://api.gymhour.test/pagos/webhooks/mercadopago?ref=${result.ref}`);
@@ -225,6 +245,28 @@ describe('aplicación de pagos', () => {
 });
 
 describe('vencimiento del checkout', () => {
+  it('si Mercado Pago aprueba un pago después del vencimiento, la cuota impaga queda pagada igual', async () => {
+    const { ref } = await startCheckout({ tenantId: 7, userId: 1, cuotaId: 10 });
+    attemptOf(ref).expiresAt = new Date(Date.now() - 1000);
+    expect(await onlinePaymentLock(7, 10)).toBeNull();
+    expect(attemptOf(ref)).toMatchObject({ status: 'EXPIRADO', lockKey: null });
+    // El aviso del pago llega tarde: no depende de que Mercado Pago bloquee el checkout vencido.
+    await expect(applyPaymentUpdate(7, account, payment({ id: '4001', externalReference: ref }))).resolves.toBe('APLICADO');
+    expect(cuota(10)).toMatchObject({ pagada: true, referenciaPago: '4001' });
+    expect(attemptOf(ref)).toMatchObject({ status: 'APROBADO', lockKey: null });
+  });
+
+  it('si la cuota se pagó a mano antes del pago tardío, ese pago queda DUPLICADO para que el admin lo devuelva', async () => {
+    const { ref } = await startCheckout({ tenantId: 7, userId: 1, cuotaId: 10 });
+    attemptOf(ref).expiresAt = new Date(Date.now() - 1000);
+    expect(await onlinePaymentLock(7, 10)).toBeNull();
+    Object.assign(cuota(10), { pagada: true, formaPago: 'Efectivo', referenciaPago: null });
+    await expect(applyPaymentUpdate(7, account, payment({ id: '4002', externalReference: ref }))).resolves.toBe('DUPLICADO');
+    expect(cuota(10)).toMatchObject({ formaPago: 'Efectivo', referenciaPago: null });
+    expect(attemptOf(ref)).toMatchObject({ status: 'DUPLICADO', mpPaymentId: '4002' });
+    expect((await listAlerts(7)).some((alert: any) => alert.mpPaymentId === '4002')).toBe(true);
+  });
+
   it('antes de liberar el bloqueo consulta a Mercado Pago, y aplica el pago si lo hubo', async () => {
     const { ref } = await startCheckout({ tenantId: 7, userId: 1, cuotaId: 10 });
     const attempt = attemptOf(ref);

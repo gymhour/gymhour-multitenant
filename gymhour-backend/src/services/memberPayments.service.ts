@@ -36,6 +36,20 @@ export const isUniqueError = (error: unknown) => (error as { code?: string } | n
 const hhmm = (date: Date | null) => date
   ? date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires' })
   : '';
+// Datos del socio para el antifraude de Mercado Pago: suben la tasa de aprobación. Solo van los que existen y
+// son válidos; Mercado Pago no exige que el email coincida con la cuenta con la que paga el socio.
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function checkoutPayer(user: { nombre?: string | null; apellido?: string | null; email?: string | null } | null) {
+  if (!user) return null;
+  const text = (value: string | null | undefined, max: number) => String(value ?? '').trim().slice(0, max);
+  const email = text(user.email, 191).toLowerCase();
+  const payer = {
+    ...(text(user.nombre, 60) ? { name: text(user.nombre, 60) } : {}),
+    ...(text(user.apellido, 60) ? { surname: text(user.apellido, 60) } : {}),
+    ...(EMAIL.test(email) ? { email } : {}),
+  };
+  return Object.keys(payer).length ? payer : null;
+}
 const feeDay = (date: Date | null) => date ? date.toLocaleDateString('es-AR', { timeZone: 'UTC' }) : '';
 
 export async function tenantTimezone(tenantId: number): Promise<string> {
@@ -116,9 +130,10 @@ export async function startCheckout(input: { tenantId: number; userId: number; c
       { cuotaId: active.ID_Cuota, expiresAt: active.expiresAt, status: active.status });
     }
 
-    const [settings, tenant] = await Promise.all([
+    const [settings, tenant, member] = await Promise.all([
       systemPrisma.tenantSettings.findUnique({ where: { tenantId } }),
       systemPrisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { name: true } }),
+      systemPrisma.user.findFirst({ where: { tenantId, ID_Usuario: userId }, select: { nombre: true, apellido: true, email: true } }),
     ]);
     const lateFee = calculateLateFee(cuota, settings, feeToday(settings?.timezone || DEFAULT_TIMEZONE));
     const amount = round2(cuota.importe + lateFee.monto);
@@ -141,12 +156,16 @@ export async function startCheckout(input: { tenantId: number; userId: number; c
     const back = `${frontendUrl()}/alumno/cuotas?pago=${externalReference}`;
     const notificationUrl = `${apiPublicUrl()}/pagos/webhooks/mercadopago?ref=${externalReference}`;
     const period = cuota.fechaInicio && cuota.fechaFin ? `del ${feeDay(cuota.fechaInicio)} al ${feeDay(cuota.fechaFin)}` : cuota.mes;
+    const payer = checkoutPayer(member);
     try {
       const preference = await createPreference(accessToken, {
         items: [{
           id: `cuota-${cuotaId}`, title: `${tenant.name} · Cuota ${period}`.slice(0, 250),
+          description: `Cuota del gimnasio ${tenant.name}, ${period}${lateFee.monto > 0 ? ', con recargo por pago fuera de término' : ''}`.slice(0, 250),
+          category_id: 'services',
           quantity: 1, unit_price: amount, currency_id: 'ARS',
         }],
+        ...(payer ? { payer } : {}),
         external_reference: externalReference,
         metadata: { gymhour_tenant_id: tenantId, gymhour_cuota_id: cuotaId, gymhour_user_id: userId },
         // Sin efectivo (tarda días) y en un solo pago.

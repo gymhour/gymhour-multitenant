@@ -10,7 +10,7 @@ La integración tiene tres partes:
 | Botón de pago | El socio paga una cuota con Mercado Pago desde su cuenta. La cuota pasa sola a pagada, con el número de operación. | Pro, prueba y exentos |
 | Débito automático | El socio se adhiere una vez y Mercado Pago le cobra cada período. | Pro, prueba y exentos |
 
-**Estado:** el código está en la rama `feature-mercadopago`, sin migraciones aplicadas. Para usarlo hace falta la cuenta de Mercado Pago de Gymhour, la app en Mercado Pago Developers, las variables y las migraciones. Ver [Puesta en marcha](#puesta-en-marcha).
+**Estado:** el código está en `master`. Para usarlo hace falta la cuenta de Mercado Pago de Gymhour, la app en Mercado Pago Developers, las variables y las migraciones. Ver [Puesta en marcha](#puesta-en-marcha).
 
 ## Decisiones
 
@@ -102,6 +102,14 @@ El token de cada gimnasio solo se usa desde `services/mercadoPago.service.ts`, q
 | `GET /preapproval/{id}` | Consultar un débito |
 | `PUT /preapproval/{id}` | Solo cancelarlo (`status: cancelled`) o cambiar su monto |
 | `GET /authorized_payments/{id}` | Consultar cada cobro de un débito |
+| `GET /authorized_payments/search?preapproval_id=…` | Buscar los cobros de un débito para la conciliación, sin depender de la referencia del pago. Solo lectura, sumada el 12 de diciembre de 2026 |
+
+**429 (demasiados pedidos).** Mercado Pago no procesó el pedido, así que el cliente lo repite hasta 2 veces. Espera lo que indique `Retry-After` o, si no lo indica, 1 s y después 2 s. Si Mercado Pago pide esperar más de 5 s, o si sigue respondiendo 429, el error es `MP_RATE_LIMITED` (503, transitorio):
+
+- Nunca deja la conexión en `ERROR` ni manda el mail "Reconectá Mercado Pago". Antes un 429 en la renovación se tomaba como un rechazo.
+- En el webhook responde 500 y Mercado Pago reintenta el aviso.
+- En la adhesión al débito ya no se muestra como "revisá el email".
+- En la tarea diaria, ver [Tareas diarias](#tareas-diarias).
 
 No hay devoluciones, cancelaciones de pagos ni lecturas del resto de la cuenta. Los identificadores se validan antes de armar cualquier URL. `test/mercadoPagoClient.test.ts` verifica que:
 
@@ -127,6 +135,8 @@ No hay devoluciones, cancelaciones de pagos ni lecturas del resto de la cuenta. 
 | `items[0]` | Gimnasio y período, 1 unidad, monto calculado por el servidor, ARS |
 | `external_reference` | UUID aleatorio del intento |
 | `metadata` | Gimnasio, cuota y socio |
+| `items[0].description`, `category_id` | Gimnasio, período y si lleva recargo. Categoría `services`. |
+| `payer` | Nombre, apellido y email del socio, solo los que existen y son válidos. Los usa el antifraude de Mercado Pago y suben la tasa de aprobación. No tienen que coincidir con la cuenta con la que paga. |
 | `payment_methods` | Sin `ticket` ni `atm`, `installments: 1` |
 | `expires`, `expiration_date_to` | 10 minutos |
 | `back_urls` | `FRONTEND_URL/alumno/cuotas?pago=<ref>`. Con `auto_return: approved` solo si es https. |
@@ -194,7 +204,12 @@ Se crea la suscripción (`POST /preapproval`, `status: pending`) con el token de
 5. Si el monto cobrado no coincide con la cuota, igual la marca pagada y avisa al admin.
 6. Si el período ya estaba pagado, el cobro queda `DUPLICADO`. Si no hay ninguna cuota para ese período, queda `REVISAR`.
 
-**Si se pierde el aviso de un cobro.** Puede pasar que Mercado Pago cobre, la plata llegue a la cuenta del gimnasio y Gymhour nunca reciba el aviso, por ejemplo porque el servidor estuvo caído mientras Mercado Pago reintentaba. Sin una red de seguridad, la cuota quedaría impaga y el socio bloqueado aunque haya pagado. Por eso `reconcileDebitCharges` busca los pagos del débito por su referencia (`GET /v1/payments/search?external_reference=`, de la lista cerrada) y registra los aprobados que falten, con la misma lógica de cada cobro. También refleja las devoluciones de cobros ya registrados. Es idempotente y corre en tres momentos:
+**Si se pierde el aviso de un cobro.** Puede pasar que Mercado Pago cobre, la plata llegue a la cuenta del gimnasio y Gymhour nunca reciba el aviso, por ejemplo porque el servidor estuvo caído mientras Mercado Pago reintentaba. Sin una red de seguridad, la cuota quedaría impaga y el socio bloqueado aunque haya pagado. Por eso `reconcileDebitCharges` busca los cobros del débito por dos vías, ambas de la lista cerrada, y registra los aprobados que falten con la misma lógica de cada cobro:
+
+- Los pagos con la referencia del débito (`GET /v1/payments/search?external_reference=`).
+- Los cobros de la suscripción (`GET /authorized_payments/search?preapproval_id=`, primera página y, si hay más de 15, la última). Esta vía no depende de que el pago lleve la referencia del débito, algo que la documentación de Mercado Pago no garantiza. Solo consulta el pago cuando falta registrarlo o cambió su estado, así que un débito al día cuesta un pedido por día. Si esta búsqueda falla, vale lo conciliado por la primera vía.
+
+ También refleja las devoluciones de cobros ya registrados. Es idempotente y corre en tres momentos:
 
 - **Todos los días,** en el cron: todos los débitos `ACTIVO` o `CON_RECHAZO`. Los que tuvieron un rechazo o ya pasaron su fecha de cobro además se sincronizan con Mercado Pago.
 - **A pedido del socio:** "Ya me cobraron, verificar" (`POST /pagos/debito/verificar`).
@@ -260,12 +275,14 @@ En Cuotas, "Avisos de Mercado Pago" (`GET /pagos/avisos`) lista los pagos que el
   - Antes, con la clave equivocada, también fallaba la versión con el `id` del IPN, así que esa prueba no permite descartarla.
 - **Firma de los avisos Webhooks:** es obligatoria. Se valida con HMAC-SHA256 sobre `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, con el `data.id` de la URL y `MP_WEBHOOK_SECRET`.
   - Se compara en tiempo constante y con 24 horas de tolerancia. Si es inválida o falta `x-signature`, responde `401` sin consultar nada.
-  - Sin `MP_WEBHOOK_SECRET`, en producción (`NODE_ENV=production`) se rechazan todos los avisos. Fuera de producción se aceptan sin firma, para probar en local.
+  - Sin `MP_WEBHOOK_SECRET` se rechazan todos los avisos. Solo para probar en local se aceptan sin firma, con `MP_ALLOW_UNSIGNED_WEBHOOKS=true` y fuera de producción. No depende solo de `NODE_ENV`: si falta en el servidor, igual se rechazan.
+  - El webhook no cuenta para el límite general de pedidos por IP: Mercado Pago avisa desde pocas IPs, con 2 a 4 avisos por pago. Lo protege la firma, que se valida antes de cualquier consulta.
   - La clave es la del **modo productivo** de la app: con cuentas de prueba, los avisos llegan como "Productivo".
 - **Nunca se confía en el cuerpo:** solo se usa el ID del recurso, que se vuelve a consultar con el token del gimnasio.
 - **A qué gimnasio corresponde:**
   - Primero, por la referencia de Gymhour (`?ref=` de la `notification_url`, o la referencia del débito).
   - Si no, por la cuenta de Mercado Pago del aviso (`user_id`). Si varios gimnasios comparten esa cuenta, se prueba con cada uno.
+  - Los avisos `subscription_authorized_payment` no traen ninguna de las dos: llegan solo con el ID del cobro. Se prueba con los gimnasios conectados que tienen un débito cobrando ahora (con un rechazo, con el cobro vencido o por vencer en 2 días, o con un cobro en los últimos 3 días), hasta 30. Con los otros gimnasios Mercado Pago responde 404 y se sigue. Antes del 12 de diciembre de 2026 estos avisos se ignoraban: los cobros aprobados igual se registraban por el aviso `payment`, pero los rechazos sin pago no.
   - Solo se aplica lo que es un checkout o un débito creado por Gymhour en ese gimnasio. Lo demás se ignora.
 - **Tópicos:**
   - `payment`: botón de pago y cobros del débito.
@@ -283,13 +300,51 @@ Código: `services/mercadoPagoWebhook.service.ts`, `controllers/mercadoPago.Cont
 
 `runMercadoPagoMaintenance` (`services/mercadoPagoMaintenance.service.ts`) corre en `scripts/dailyCron.ts` y en `GET /cron/nightly`, para **todos** los gimnasios conectados, también los bloqueados:
 
+0. Verifica las credenciales de la app (ver [Alertas para el equipo de Gymhour](#alertas-para-el-equipo-de-gymhour)). Si son inválidas, no renueva tokens.
 1. Renueva los tokens que vencen en menos de 30 días.
 2. Resuelve los checkouts vencidos y los pagos en revisión que no se consultaron en una hora.
 3. Cancela los débitos sin autorizar después de 48 horas.
 4. Procesa la cola de avisos.
 5. Registra los cobros de débitos cuyo aviso se perdió (`reconcileActiveDebits`).
 6. Ajusta el monto de cada débito al importe de la cuota que le toca, que el cron acaba de generar (`syncDebitAmounts`).
-7. Borra las conexiones OAuth que nunca se completaron.
+7. Avisa al equipo de Gymhour si hay conexiones que vencen en menos de 7 días sin renovarse.
+8. Borra las conexiones OAuth que nunca se completaron.
+
+**Con un 429 que sigue después de los reintentos,** la tarea deja de llamar a Mercado Pago por esa corrida: insistir con cada gimnasio solo alarga el bloqueo. El resultado lo informa como error, así que Railway marca la corrida como fallida, y los pasos 7 y 8, que solo usan la base, se ejecutan igual. Todo es idempotente y vuelve a correr al día siguiente. Los tokens se renuevan con 30 días de margen, así que una noche salteada no deja vencer ninguno. `conexionesConError` cuenta solo las conexiones que quedaron en `ERROR`, no los 429 ni las caídas de Mercado Pago.
+
+El límite de pedidos por IP de la API no afecta a esta tarea: el cron de Railway llama a los servicios directamente, sin HTTP, y `GET /cron/nightly` es un solo pedido.
+
+## Alertas para el equipo de Gymhour
+
+Algunos problemas no son de un gimnasio sino de Gymhour, y solo Gymhour los puede arreglar. A los gimnasios no se les avisa: el aviso es para el equipo.
+
+**Cómo llegan** (`services/platformAlerts.service.ts`):
+
+- **Auditoría** del panel de plataforma, con resultado `FAILURE`. Cuando se corrige, se registra la misma acción con `SUCCESS`.
+- **Mail** a `PLATFORM_ALERT_EMAILS` (separados por coma) o, si no está definida, a los usuarios activos del panel.
+- **Logs** con el prefijo `[ALERTA GYMHOUR]`, para buscarlos en Railway.
+- **Dashboard** del panel: aviso arriba y la sección "Cobros con Mercado Pago" (conectados, para reconectar, próxima renovación).
+
+Una misma alerta se registra y se manda como mucho una vez por ventana (6 horas, o 20 horas para las conexiones por vencer). Avisar nunca lanza errores: si falla la base o el mail, solo queda en el log.
+
+| Alerta (acción en Auditoría) | Cuándo | Qué hacer |
+|---|---|---|
+| `MERCADOPAGO_CREDENCIALES_INVALIDAS` | Mercado Pago rechaza el Client ID o el Client Secret de la app (`400 invalid_client`): al arrancar la API, en la tarea diaria, al renovar un token o al conectar un gimnasio. | Corregir `MP_CLIENT_ID` y `MP_CLIENT_SECRET` en Railway (API y cron) y volver a desplegar. Al arrancar, la API las vuelve a verificar y resuelve la alerta. |
+| `MERCADOPAGO_TOKENS_POR_VENCER` | Una conexión vence en menos de 7 días sin haberse renovado. Como la renovación empieza 30 días antes, significa que viene fallando hace más de 3 semanas. | Mirar en los logs del cron los errores `[mercadopago:cron] token gimnasio`. El mail lista cada gimnasio, con su vencimiento y su último error. |
+
+**Credenciales inválidas, en detalle:**
+
+- `MP_INVALID_CLIENT` (503) nunca deja una conexión en `ERROR` ni le manda el mail "Reconectá" al gimnasio: reconectar no lo arreglaría. Las conexiones siguen como estaban y se renuevan solas cuando se corrigen las credenciales.
+- La tarea diaria deja de renovar tokens hasta que se corrijan, porque fallarían todos igual.
+- El admin que intenta conectar ve "Mercado Pago no está disponible en Gymhour en este momento. Ya le avisamos al equipo".
+- **Verificación sin tokens reales** (`checkAppCredentials`): pide una renovación con un refresh token inventado. Mercado Pago valida primero la app (`invalid_client`) y después el token (`invalid_grant`). Usa la misma ruta que las renovaciones, sin sumar ninguna a la lista cerrada. Si Mercado Pago no responde, el resultado es "no se pudo verificar" y no avisa.
+
+**Qué se renueva solo y qué no:**
+
+- **Tokens de los gimnasios:** duran 180 días y Gymhour los renueva solo desde 30 días antes de vencer. El equipo no tiene que hacer nada: solo actuar si llega una alerta. La sección del dashboard muestra la próxima renovación.
+- **Client Secret y clave de webhooks:** no se renuevan solos. Cambian cuando alguien los renueva en Mercado Pago Developers. Ver "Renovar credenciales de la app" en [Puesta en marcha](#puesta-en-marcha).
+
+Código: `services/platformAlerts.service.ts`, `services/mercadoPagoAlerts.service.ts`.
 
 ## Seguridad
 
@@ -304,7 +359,8 @@ Código: `services/mercadoPagoWebhook.service.ts`, `controllers/mercadoPago.Cont
 - Roles:
   - Conectar, desconectar, ver avisos y cancelar débitos de otros: `ADMIN`.
   - Pagar, adherirse y darse de baja: `STUDENT`, solo sobre lo suyo.
-- Límites de pedidos por IP en checkout, adhesión, verificación y conexión.
+- Límites de pedidos por IP en checkout, adhesión, verificación y conexión. El webhook queda fuera del límite general (ver [Webhooks](#webhooks)).
+- Los logs no muestran el `code` ni el `state` del callback de OAuth: la URL se escribe como `/pagos/mercadopago/oauth/callback?[oculto]`.
 - PCI: el socio carga la tarjeta en Mercado Pago, nunca en Gymhour.
 - Borrar un gimnasio borra solo los datos guardados en Gymhour (conexión, intentos y débitos), después de cancelar los débitos. La cuenta de Mercado Pago del gimnasio no se toca.
 
@@ -424,8 +480,17 @@ En cada app que se conecta:
 | `API_PUBLIC_URL` | URL pública https de la API, sin barra final |
 | `MP_TEST_MODE` | `false` o sin definir, también en el entorno test con Gymhour Sandbox. `true` solo para el flujo viejo de credenciales `TEST-`. Ver "Modo de prueba o real". |
 | `MP_API_BASE_URL`, `MP_AUTH_BASE_URL` | Opcionales. Por defecto `https://api.mercadopago.com` y `https://auth.mercadopago.com`. |
+| `MP_ALLOW_UNSIGNED_WEBHOOKS` | Solo en local y sin `MP_WEBHOOK_SECRET`: `true` acepta avisos sin firma. En producción se ignora. |
+| `PLATFORM_ALERT_EMAILS` | Mails del equipo para las [alertas](#alertas-para-el-equipo-de-gymhour), separados por coma. Sin definir, van a los usuarios activos del panel de plataforma. |
 
 Sin `MP_CLIENT_ID`, `MP_CLIENT_SECRET`, `MP_TOKEN_ENCRYPTION_KEY` y `API_PUBLIC_URL`, la sección de Ajustes muestra "Todavía no disponible" y el cron no hace nada de Mercado Pago. El recargo funciona igual.
+
+**Validación al arrancar** (`mercadoPagoConfigProblems`, en `src/server.ts`). Sin ninguna variable de Mercado Pago no valida nada: la función queda apagada. Con alguna de `MP_CLIENT_ID`, `MP_CLIENT_SECRET`, `MP_TOKEN_ENCRYPTION_KEY` o `MP_WEBHOOK_SECRET` cargada, exige:
+
+- Siempre: las cuatro de arriba más `FRONTEND_URL`, la clave de cifrado de 32 bytes y URLs válidas, sin parámetros.
+- En producción (`NODE_ENV=production` o el entorno `production` de Railway, por si falta `NODE_ENV`): `API_PUBLIC_URL` y `FRONTEND_URL` https y no locales, `MP_WEBHOOK_SECRET` cargada y `MP_TEST_MODE` distinto de `true`. Sin https, Mercado Pago no avisa ni vuelve solo a Gymhour, y antes el checkout se creaba igual sin avisar.
+
+En producción, con un problema **la API no arranca** y el log del deploy lo lista. Fuera de producción solo avisa. El cron lo informa como error de la corrida, pero sigue con las tareas, como renovar los tokens.
 
 ### 3. Migraciones
 
@@ -467,6 +532,21 @@ En el entorno test (o en local con un túnel), con la app Gymhour Sandbox, `MP_T
 10. Rechazar un cobro del débito: probar "Actualizar mi tarjeta" y "Pagar por otro medio".
 11. Dar de baja el débito, y desconectar con débitos activos.
 
+### 6. Renovar credenciales de la app
+
+Ni el Client Secret ni la clave de webhooks se renuevan solos: cambian cuando alguien los renueva en Mercado Pago Developers. Conviene hacerlo en un horario sin pagos y con Railway abierto, porque el valor anterior puede dejar de funcionar en el momento.
+
+**Client Secret:**
+
+1. Mercado Pago Developers → la app → Credenciales de producción → renovar el Client Secret.
+2. Cargar el nuevo en `MP_CLIENT_SECRET`, sellado, en la API **y** en el cron de Railway.
+3. Desplegar. El log de arranque tiene que decir `[mercadopago] credenciales de la app: válidas`.
+4. Si entre los pasos 1 y 3 llegó la alerta `MERCADOPAGO_CREDENCIALES_INVALIDAS`, se resuelve sola al arrancar. Mientras tanto, los gimnasios no quedan en error.
+
+**Clave de webhooks:** regenerarla en Webhooks → Configurar notificaciones, cargarla en `MP_WEBHOOK_SECRET` y desplegar. Mientras no coincida, los avisos responden 401 y Mercado Pago los reintenta. Los cobros que se pierdan los registra la conciliación diaria.
+
+**`MP_TOKEN_ENCRYPTION_KEY` no se rota:** el código usa una sola clave, y cambiarla obliga a todos los gimnasios a reconectar.
+
 ## Pendiente antes de producción
 
 - [ ] **Botón de pago con la API de Orders.**
@@ -483,17 +563,17 @@ Puntos de la documentación de Mercado Pago que hay que verificar con la primera
 - [x] Dominio de autorización y PKCE. `https://auth.mercadopago.com` redirige a `auth.mercadopago.com.ar`, y la conexión con PKCE (S256) funcionó el 23 de noviembre de 2026. `MP_AUTH_BASE_URL` no hace falta.
 - [x] Con la app de prueba dentro de la cuenta Integrador, la conexión funciona con `MP_TEST_MODE=false`: sin `test_token` y con un token productivo de la cuenta de prueba (23 de noviembre de 2026). Así lo hacen también Odoo y la guía de marketplace de next-mercadopago.
 - [ ] A qué URL de webhooks llegan los avisos de las cuentas de prueba vinculadas: la de modo pruebas o la de producción. La documentación dice que el modo pruebas es para las credenciales de prueba del dueño de la app. Por eso la app de test apunta las dos a la API de test.
-- [ ] Que la renovación devuelva un refresh token nuevo.
+- [ ] Que la renovación devuelva un refresh token nuevo. En test el cron nunca renovó, porque los tokens se conectaron en noviembre y vencen en mayo de 2027. Para probarla sin esperar: `npm run build` y después `railway run --service gymhour-cron --environment test npm run mp:renovar-token -- --gimnasio=<id> --dos-veces`. Desde la PC, `DATABASE_URL` tiene que ser la URL pública del MySQL de test, como en las migraciones, porque la interna no se alcanza. Muestra si llegó un refresh token nuevo y si ese también sirve, sin mostrar los tokens. El código acepta las dos variantes: guarda el nuevo si llega y si no conserva el anterior.
 - [x] Firma de los avisos (23 de noviembre de 2026).
   - Llegan con `x-signature`, firmados con la clave del modo productivo de la app.
   - Los de formato Webhooks validan y responden `200`. Antes daban `401` porque `MP_WEBHOOK_SECRET` tenía la clave de otra app.
   - Los IPN no validan con el método documentado y se confirman sin procesar: ver "Webhooks".
 - [x] Checkout con `init_point` y pago del Comprador de prueba con dinero en cuenta: la cuota quedó pagada para el socio y para el admin (23 de noviembre de 2026).
 - [ ] Si los webhooks de la app llegan para las cuentas vinculadas, con `user_id`, y el formato de los tópicos de suscripciones.
-- [ ] Que los avisos de suscripciones (`subscription_preapproval`, `subscription_authorized_payment`) lleguen firmados y con `data.id` en la URL. Un aviso sin firma ahora se rechaza: si no la traen, el log muestra "aviso sin firma" y los cobros del débito quedan solo para la conciliación diaria.
-- [ ] Que el checkout no acepte pagos después de `expiration_date_to`.
-- [ ] Que `auto_return` y `back_url` acepten la URL del frontend.
-- [ ] Que los pagos de una suscripción lleven la referencia del débito (`external_reference`). De eso depende la conciliación de cobros perdidos. Si no la llevan, la alternativa es `GET /authorized_payments/search?preapproval_id=`, una lectura más que habría que sumar a la lista cerrada (decisión de permisos).
+- [x] Los avisos de suscripciones (`subscription_preapproval`, `subscription_authorized_payment`) llegan firmados y con `data.id` en la URL: responden 200 sin "firma inválida" (logs de test, del 24 de noviembre al 8 de diciembre de 2026). Los de cobros llegan **sin `user_id`**: se ignoraban y ahora se busca el gimnasio (ver "Webhooks").
+- [ ] Que el checkout no acepte pagos después de `expiration_date_to`. Gymhour no depende de eso: si un pago se aprueba después del vencimiento, la cuota impaga queda pagada igual. Si ya estaba pagada, el pago queda `DUPLICADO` en los avisos del admin (tests en `memberPayments.test.ts`). En sandbox: crear el checkout, esperar más de 10 minutos y tratar de pagar desde ese mismo link.
+- [ ] Que `auto_return` y `back_url` acepten la URL del frontend. Mercado Pago aceptó las preferencias en test (todos los checkouts respondieron 200, y si rechazara `auto_return` respondería 400). Falta ver que vuelva solo a los pocos segundos de aprobar el pago. `auto_return` se manda solo si `FRONTEND_URL` es https, y en producción la API no arranca sin https. El frontend toma `?pago=<referencia>`, verifica el pago y limpia los parámetros que agrega Mercado Pago.
+- [ ] Que los pagos de una suscripción lleven la referencia del débito (`external_reference`). Ya no es crítico: la conciliación también busca por `GET /authorized_payments/search?preapproval_id=`, y el aviso `subscription_authorized_payment` identifica el débito por la suscripción. Se confirma viendo que los cobros del 24/11, el 1/12 y el 8/12 en test dejaron la cuota pagada con "Mercado Pago (débito automático)".
 - [ ] Suscripciones:
   - La regla del email del pagador.
   - Cómo forzar cobros en sandbox.
@@ -509,11 +589,14 @@ Con Prisma y Mercado Pago simulados, archivo por archivo:
 | Archivo | Cubre |
 |---|---|
 | `test/lateFee.test.ts` | Cálculo del recargo, validación de Ajustes, pago manual con y sin recargo, bloqueo por pago online |
-| `test/mercadoPagoClient.test.ts` | Lista cerrada de rutas, errores sin tokens, URL de autorización, PKCE, normalización de pagos y firma de webhooks |
+| `test/mercadoPagoClient.test.ts` | Lista cerrada de rutas, errores sin tokens, URL de autorización, PKCE, normalización de pagos, firma de webhooks y validación de la configuración |
 | `test/mercadoPagoAccount.test.ts` | `state` de un solo uso y con vencimiento, PKCE, tokens cifrados, modo de prueba, cambio de cuenta, renovación y `ERROR` |
-| `test/memberPayments.test.ts` | Checkout, bloqueos, aplicación idempotente, `REVISAR`, `DUPLICADO`, devoluciones, contracargos, vencimiento y avisos |
-| `test/automaticDebit.test.ts` | Frecuencia, primer cobro, adhesión, cobros, rechazos, baja con confirmación de Mercado Pago, cambios de plan y conciliación de cobros perdidos |
-| `test/mercadoPagoWebhook.test.ts` | A qué gimnasio va cada aviso, tópicos, cola, firma de los avisos Webhooks, IPN y tópicos sin usar confirmados con 200, y respuestas del endpoint |
+| `test/memberPayments.test.ts` | Checkout, bloqueos, aplicación idempotente, `REVISAR`, `DUPLICADO`, devoluciones, contracargos, vencimiento, pago aprobado después del vencimiento y avisos |
+| `test/automaticDebit.test.ts` | Frecuencia, primer cobro, adhesión, cobros, rechazos, baja con confirmación de Mercado Pago, cambios de plan y conciliación de cobros perdidos, por referencia y por los cobros de la suscripción |
+| `test/mercadoPagoWebhook.test.ts` | A qué gimnasio va cada aviso (también los cobros de suscripciones sin `user_id`), tópicos, cola, firma de los avisos Webhooks, IPN y tópicos sin usar confirmados con 200, avisos sin firma solo con el flag en local, y respuestas del endpoint |
+| `test/mercadoPagoMaintenance.test.ts` | Tarea diaria con 429 o con credenciales inválidas: frena lo que corresponde sin dejar conexiones en `ERROR`, y qué cuenta como conexión con error |
+| `test/mercadoPagoAlerts.test.ts` | Alertas para el equipo: registro, mail, ventana sin repetir, resolución, credenciales de la app, conexiones por vencer y resumen del dashboard |
+| `test/mercadoPagoApp.test.ts` | El webhook fuera del límite general por IP y el callback de OAuth sin `code` ni `state` en los logs |
 
 `test/helpers/fakePrisma.ts` es una base en memoria para estos tests. En el frontend:
 

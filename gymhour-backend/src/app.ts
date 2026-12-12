@@ -33,6 +33,9 @@ import platformRouter from './routes/platform.Routes.js';
 import billingRouter from './routes/billing.Routes.js';
 import mercadoPagoRouter from './routes/mercadoPago.Routes.js';
 
+const MERCADOPAGO_WEBHOOK_PATH = '/pagos/webhooks/mercadopago';
+const MERCADOPAGO_OAUTH_CALLBACK_PATH = '/pagos/mercadopago/oauth/callback';
+
 // :=)
 const app = express();
 const helmetMiddleware = helmet as unknown as (options?: Readonly<HelmetOptions>) => RequestHandler;
@@ -68,6 +71,11 @@ app.use(cors({
     },
     credentials: true,
 }));
+// El callback de OAuth de Mercado Pago trae el `code` y el `state` en la URL: no se escriben en los logs.
+morgan.token('url', (req: express.Request) => {
+    const url = req.originalUrl || req.url;
+    return url.startsWith(MERCADOPAGO_OAUTH_CALLBACK_PATH) ? url.replace(/\?.*$/, '?[oculto]') : url;
+});
 app.use(morgan('dev'));
 
 // Límite general por IP. Las rutas sensibles agregan límites más estrictos.
@@ -77,6 +85,9 @@ const limiter = rateLimit({
     message: "Demasiadas peticiones desde esta IP, por favor intente más tarde.",
     standardHeaders: true,
     legacyHeaders: false,
+    // Mercado Pago avisa desde pocas IPs, con 2 a 4 avisos por pago: con el límite general se perderían avisos
+    // en los picos. El webhook se protege con la firma, que se valida antes de cualquier consulta.
+    skip: (req) => req.path === MERCADOPAGO_WEBHOOK_PATH,
 });
 
 app.use(limiter);

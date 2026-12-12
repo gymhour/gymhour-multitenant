@@ -4,9 +4,10 @@ import { systemPrisma } from '../models/Prisma.js';
 import { notifyTenantAdmins } from './billingNotifications.service.js';
 import { sendMercadoPagoReconnectEmail } from './email.service.js';
 import {
-  MercadoPagoError, buildAuthorizationUrl, exchangeAuthorizationCode, getCurrentUser,
+  MercadoPagoError, TOKEN_REFRESH_WINDOW_MS, buildAuthorizationUrl, exchangeAuthorizationCode, getCurrentUser,
   isMercadoPagoConfigured, isTestMode, refreshAccessToken,
 } from './mercadoPago.service.js';
+import { reportAppCredentialsWorking, reportInvalidAppCredentials } from './mercadoPagoAlerts.service.js';
 import { tenantPlanAccess } from './planAccess.service.js';
 import { openSecret, parseEncryptionKey, sealSecret } from './secretBox.service.js';
 
@@ -18,8 +19,7 @@ import { openSecret, parseEncryptionKey, sealSecret } from './secretBox.service.
 // - Los tokens se guardan cifrados con MP_TOKEN_ENCRYPTION_KEY y nunca salen del backend.
 
 const STATE_TTL_MS = 10 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-export const TOKEN_REFRESH_WINDOW_MS = 30 * DAY_MS;
+export { TOKEN_REFRESH_WINDOW_MS };
 
 const tokenKey = () => parseEncryptionKey(process.env.MP_TOKEN_ENCRYPTION_KEY, 'MP_TOKEN_ENCRYPTION_KEY');
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
@@ -72,7 +72,13 @@ export async function completeConnection(state: string, code: string): Promise<{
   if (!admin || !tenant || tenant.status !== 'ACTIVE') throw new MercadoPagoConnectionError('STATE_INVALID');
   if (!(await tenantPlanAccess(row.tenantId)).features.MEMBER_PAYMENTS) throw new MercadoPagoConnectionError('PLAN_UPGRADE_REQUIRED');
 
-  const tokens = await exchangeAuthorizationCode(code, openSecret(row.codeVerifierEnc, tokenKey()));
+  const tokens = await exchangeAuthorizationCode(code, openSecret(row.codeVerifierEnc, tokenKey())).catch(async error => {
+    // La app de Gymhour está mal configurada: el admin ve el error y el equipo recibe la alerta.
+    if (error instanceof MercadoPagoError && error.code === 'MP_INVALID_CLIENT') {
+      await reportInvalidAppCredentials(`cuando un admin intentó conectar el gimnasio ${row.tenantId}`);
+    }
+    throw error;
+  });
   // No se mezclan cuentas de prueba con cobros reales, ni al revés.
   if (tokens.liveMode === isTestMode()) throw new MercadoPagoConnectionError('MODE_MISMATCH');
 
@@ -154,6 +160,8 @@ export async function refreshAccount(account: MercadoPagoAccount): Promise<Merca
   try {
     const key = tokenKey();
     const tokens = await refreshAccessToken(openSecret(account.refreshTokenEnc, key));
+    // Si había una alerta por credenciales inválidas, esta renovación prueba que ya se corrigieron.
+    await reportAppCredentialsWorking();
     return await systemPrisma.mercadoPagoAccount.update({ where: { tenantId: account.tenantId }, data: {
       accessTokenEnc: sealSecret(tokens.accessToken, key),
       // Mercado Pago entrega un refresh token nuevo en cada renovación.
@@ -164,6 +172,12 @@ export async function refreshAccount(account: MercadoPagoAccount): Promise<Merca
       lastError: null,
     } });
   } catch (error) {
+    // Client ID o Client Secret de Gymhour mal cargados: el problema no es del gimnasio. La conexión sigue como
+    // estaba (se renueva sola cuando se corrijan) y se avisa al equipo de Gymhour, no al gimnasio.
+    if (error instanceof MercadoPagoError && error.code === 'MP_INVALID_CLIENT') {
+      await reportInvalidAppCredentials(`renovando el token del gimnasio ${account.tenantId}`);
+      throw error;
+    }
     if (error instanceof MercadoPagoError && ['MP_INVALID_GRANT', 'MP_UNAUTHORIZED', 'MP_FORBIDDEN', 'MP_BAD_REQUEST'].includes(error.code)) {
       // Si mientras tanto la cuenta se renovó o se reconectó, el rechazo es por el token viejo: no es un error.
       const current = await systemPrisma.mercadoPagoAccount.findUnique({ where: { tenantId: account.tenantId } });

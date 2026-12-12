@@ -44,6 +44,38 @@ async function candidateTenants(input: { reference: string | null; mpUserId: str
   return [];
 }
 
+// Los avisos de cobros de suscripciones (subscription_authorized_payment) llegan solo con el ID del cobro: sin la
+// cuenta de Mercado Pago (user_id) ni la referencia de Gymhour (confirmado en el entorno test, noviembre de 2026).
+// Se prueba con los gimnasios que tienen un débito cobrando ahora: con un rechazo en curso, con el cobro vencido o
+// por vencer en 2 días, o con un cobro en los últimos 3 días. Con otro gimnasio, Mercado Pago responde 404 y se
+// sigue con el siguiente. El mismo cobro aprobado llega además como aviso "payment", que se identifica por la
+// referencia del débito: esto cubre sobre todo los rechazos sin pago (estado recycling).
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const MAX_CHARGING_TENANTS = 30;
+
+async function tenantsChargingDebits(now = Date.now()): Promise<number[]> {
+  const debits = await systemPrisma.debitoAutomatico.findMany({ where: {
+    activeKey: { not: null }, preapprovalId: { not: null }, status: { in: ['ACTIVO', 'CON_RECHAZO'] },
+    OR: [
+      { status: 'CON_RECHAZO' },
+      { nextChargeDate: null },
+      { nextChargeDate: { lte: new Date(now + 2 * DAY_MS) } },
+      { lastChargeAt: { gte: new Date(now - 3 * DAY_MS) } },
+    ],
+  }, select: { tenantId: true } });
+  const tenantIds = Array.from(new Set(debits.map(debit => debit.tenantId)));
+  if (!tenantIds.length) return [];
+  // Solo los que tienen un token utilizable: un aviso no se encola en un gimnasio que quizás no es el suyo.
+  const connected = await systemPrisma.mercadoPagoAccount.findMany({
+    where: { tenantId: { in: tenantIds }, status: 'CONNECTED' }, select: { tenantId: true },
+  });
+  const usable = connected.map(account => account.tenantId);
+  if (usable.length > MAX_CHARGING_TENANTS) {
+    console.error('[mercadopago] aviso de cobro de suscripción: demasiados gimnasios para probar, queda para el aviso "payment" y la conciliación', usable.length);
+  }
+  return usable.slice(0, MAX_CHARGING_TENANTS);
+}
+
 async function processForTenant(tenantId: number, topic: NotificationTopic, resourceId: string): Promise<string> {
   try {
     return await withTenantToken(tenantId, async ({ account, accessToken }) => {
@@ -79,7 +111,8 @@ export async function processMercadoPagoNotification(input: {
     const debit = await systemPrisma.debitoAutomatico.findUnique({ where: { preapprovalId: input.resourceId }, select: { tenantId: true } });
     return debit ? processForTenant(debit.tenantId, topic, input.resourceId) : 'IGNORADO';
   }
-  const tenants = await candidateTenants({ reference: input.reference ?? null, mpUserId: input.mpUserId ?? null, tenantId: input.tenantId });
+  let tenants = await candidateTenants({ reference: input.reference ?? null, mpUserId: input.mpUserId ?? null, tenantId: input.tenantId });
+  if (!tenants.length && topic === 'authorized_payment') tenants = await tenantsChargingDebits();
   for (const tenantId of tenants) {
     const result = await processForTenant(tenantId, topic, input.resourceId);
     if (result !== 'IGNORADO') return result;
@@ -100,6 +133,8 @@ export async function processQueuedNotifications(tenantId: number): Promise<numb
       await systemPrisma.mercadoPagoPendingNotification.update({ where: { id: item.id }, data: { processedAt: new Date() } });
       processed += 1;
     } catch (error) {
+      // Un 429 de Mercado Pago frena la cola: los avisos quedan pendientes para la próxima corrida.
+      if (error instanceof MercadoPagoError && error.code === 'MP_RATE_LIMITED') throw error;
       console.error('[mercadopago] aviso en cola sin procesar', item.id, (error as Error).message);
     }
   }

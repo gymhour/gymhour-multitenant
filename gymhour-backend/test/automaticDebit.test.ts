@@ -8,6 +8,7 @@ vi.mock('../src/models/Prisma.js', async () => {
 const mp = vi.hoisted(() => ({
   createPreapproval: vi.fn(), getPreapproval: vi.fn(), cancelPreapproval: vi.fn(), updatePreapprovalAmount: vi.fn(),
   getAuthorizedPayment: vi.fn(), getPayment: vi.fn(), createPreference: vi.fn(), searchPaymentsByReference: vi.fn(),
+  searchAuthorizedPayments: vi.fn(),
 }));
 vi.mock('../src/services/mercadoPago.service.js', async importOriginal => ({ ...(await importOriginal<any>()), ...mp }));
 vi.mock('../src/services/mercadoPagoAccount.service.js', () => ({
@@ -51,6 +52,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   resetFakePrisma();
   feeCycle.generateDueFeesForUser.mockReset().mockResolvedValue({ created: 0, skipped: 0, errors: 0 });
+  mp.searchAuthorizedPayments.mockReset().mockResolvedValue([]);
   process.env.FRONTEND_URL = 'https://app.gymhour.test';
   await db.tenant.create({ data: { id: 7, name: 'Gym Test', slug: 'gym-test', status: 'ACTIVE' } });
   await db.tenantSettings.create({ data: { tenantId: 7, timezone: 'America/Argentina/Cordoba' } });
@@ -120,6 +122,12 @@ describe('adhesión', () => {
   it('si Mercado Pago no acepta la suscripción, no queda nada a medias', async () => {
     mp.createPreapproval.mockRejectedValue(new MercadoPagoError(400, 'MP_BAD_REQUEST'));
     await expect(adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'a@b.com' })).rejects.toMatchObject({ code: 'DEBITO_RECHAZADO' });
+    expect(db.debitoAutomatico.rows).toHaveLength(0);
+  });
+
+  it('un 429 no se muestra como un email equivocado: es un error transitorio', async () => {
+    mp.createPreapproval.mockRejectedValue(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
+    await expect(adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'a@b.com' })).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });
     expect(db.debitoAutomatico.rows).toHaveLength(0);
   });
 
@@ -321,6 +329,78 @@ describe('conciliación de cobros (aviso perdido)', () => {
     expect(mp.searchPaymentsByReference.mock.calls.map(call => call[1]).sort()).toEqual(['deb-ref', 'deb-ref-2']);
     // Solo el que tuvo un rechazo necesita sincronizarse: el otro todavía no llegó a su fecha de cobro.
     expect(mp.getPreapproval.mock.calls.map(call => call[1])).toEqual(['pre_000002']);
+  });
+
+  it('un 429 frena la conciliación del gimnasio en vez de seguir con cada débito', async () => {
+    await seedDebit({ startDate: utcDay(-1), nextChargeDate: utcDay(20) });
+    await seedDebit({ ID_Usuario: 2, activeKey: '7:2', preapprovalId: 'pre_000002', externalReference: 'deb-ref-2', nextChargeDate: utcDay(20) });
+    mp.searchPaymentsByReference.mockRejectedValue(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
+    await expect(reconcileActiveDebits(7)).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });
+    expect(mp.searchPaymentsByReference).toHaveBeenCalledTimes(1);
+  });
+
+  it('un 429 frena el ajuste de montos; otros errores solo saltean ese débito', async () => {
+    await seedDebit();
+    await db.cuota.create({ data: { ID_Cuota: 72, tenantId: 7, ID_Usuario: 1, importe: 30000, fechaInicio: utcDay(31), pagada: false } });
+    mp.updatePreapprovalAmount.mockRejectedValueOnce(new MercadoPagoError(503, 'MP_UNAVAILABLE'));
+    await expect(syncDebitAmounts(7)).resolves.toBe(0);
+    mp.updatePreapprovalAmount.mockRejectedValueOnce(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
+    await expect(syncDebitAmounts(7)).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });
+  });
+
+  describe('por los cobros de la suscripción, sin depender de la referencia del pago', () => {
+    const charge = (overrides: Record<string, unknown> = {}) => ({
+      id: '7034275244', preapprovalId: 'pre_000001', status: 'processed', amount: 25000, debitDate: new Date(),
+      paymentId: '191440903400', paymentStatus: 'approved', ...overrides,
+    });
+
+    it('registra el cobro aprobado aunque el pago no traiga external_reference', async () => {
+      const debit = await seedDebit({ startDate: utcDay(-1) });
+      mp.searchPaymentsByReference.mockResolvedValue([]);
+      mp.searchAuthorizedPayments.mockResolvedValue([charge()]);
+      mp.getPayment.mockResolvedValue(payment({ id: '191440903400', externalReference: null }));
+      expect(await reconcileDebitCharges(debit, account, 'TOKEN')).toBe(1);
+      expect(mp.searchAuthorizedPayments).toHaveBeenCalledWith('TOKEN', 'pre_000001');
+      expect(db.cuota.rows.find((row: any) => row.ID_Cuota === 70)).toMatchObject({ pagada: true, referenciaPago: '191440903400' });
+      // Al día siguiente ya está registrado con el mismo estado: no vuelve a consultar el pago.
+      mp.getPayment.mockClear();
+      expect(await reconcileDebitCharges(debit, account, 'TOKEN')).toBe(0);
+      expect(mp.getPayment).not.toHaveBeenCalled();
+      expect(db.cuotaPago.rows).toHaveLength(1);
+    });
+
+    it('no repite un pago que ya vino en la búsqueda por referencia, y saltea los rechazados', async () => {
+      const debit = await seedDebit({ startDate: utcDay(-1) });
+      mp.searchPaymentsByReference.mockResolvedValue([payment({ id: '191440903400' })]);
+      mp.searchAuthorizedPayments.mockResolvedValue([
+        charge(), charge({ id: '7034510132', paymentId: '191636605507', paymentStatus: 'rejected' }),
+        charge({ id: '7034803355', paymentId: null, paymentStatus: null, status: 'scheduled' }),
+      ]);
+      expect(await reconcileDebitCharges(debit, account, 'TOKEN')).toBe(1);
+      expect(mp.getPayment).not.toHaveBeenCalled();
+    });
+
+    it('refleja una devolución de un cobro ya registrado', async () => {
+      const debit = await seedDebit({ startDate: utcDay(-1) });
+      mp.searchPaymentsByReference.mockResolvedValue([]);
+      mp.searchAuthorizedPayments.mockResolvedValue([charge()]);
+      mp.getPayment.mockResolvedValue(payment({ id: '191440903400', externalReference: null }));
+      await reconcileDebitCharges(debit, account, 'TOKEN');
+      mp.searchAuthorizedPayments.mockResolvedValue([charge({ paymentStatus: 'refunded' })]);
+      mp.getPayment.mockResolvedValue(payment({ id: '191440903400', externalReference: null, status: 'refunded' }));
+      await reconcileDebitCharges(debit, account, 'TOKEN');
+      expect(db.cuota.rows.find((row: any) => row.ID_Cuota === 70)).toMatchObject({ pagada: false, referenciaPago: null });
+      expect(db.cuotaPago.rows[0].status).toBe('DEVUELTO');
+    });
+
+    it('si la búsqueda falla, igual vale lo conciliado por referencia; un 429 sí frena', async () => {
+      const debit = await seedDebit({ startDate: utcDay(-1) });
+      mp.searchPaymentsByReference.mockResolvedValue([payment({ id: '8010' })]);
+      mp.searchAuthorizedPayments.mockRejectedValueOnce(new MercadoPagoError(400, 'MP_BAD_REQUEST'));
+      expect(await reconcileDebitCharges(debit, account, 'TOKEN')).toBe(1);
+      mp.searchAuthorizedPayments.mockRejectedValueOnce(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
+      await expect(reconcileDebitCharges(debit, account, 'TOKEN')).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });
+    });
   });
 
   it('la verificación a pedido devuelve cuántos cobros registró', async () => {

@@ -19,7 +19,8 @@
     "test:watch": "vitest",
     "audit:tenant": "node scripts/auditTenantIsolation.mjs",
     "ai:tenant": "node scripts/configureAiTenant.mjs",
-    "platform-admin": "node scripts/platformAdmin.mjs"
+    "platform-admin": "node scripts/platformAdmin.mjs",
+    "mp:renovar-token": "node dist/scripts/mercadoPagoRefreshToken.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

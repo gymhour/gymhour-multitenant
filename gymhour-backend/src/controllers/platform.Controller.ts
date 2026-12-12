@@ -13,6 +13,7 @@ import { paidUntilFromPurchase } from '../services/billingCatalog.service.js';
 import { notifyPurchaseConfirmed, notifySubscriptionCancelled } from '../services/billingNotifications.service.js';
 import { activateCardOrder, cardPaymentMatchesOrder } from '../services/cardOrder.service.js';
 import { cancelAllDebits } from '../services/automaticDebit.service.js';
+import { mercadoPagoHealthSummary } from '../services/mercadoPagoAlerts.service.js';
 import { fetchRebillPayment, fetchRebillSubscription } from '../services/rebill.service.js';
 import {
   cancelTenantSubscriptions, liveSubscriptionOrders, pauseTenantSubscriptions, resumeTenantSubscriptions,
@@ -94,13 +95,14 @@ export async function dashboard(_req: Request, res: Response): Promise<void> {
   const since12 = new Date();
   since12.setUTCMonth(since12.getUTCMonth() - 11, 1);
   since12.setUTCHours(0, 0, 0, 0);
-  const [tenantTotal, activeTenants, suspendedTenants, newTenants, tenantDates, unlinked] = await Promise.all([
+  const [tenantTotal, activeTenants, suspendedTenants, newTenants, tenantDates, unlinked, mercadoPago] = await Promise.all([
     systemPrisma.tenant.count(),
     systemPrisma.tenant.count({ where: { status: 'ACTIVE' } }),
     systemPrisma.tenant.count({ where: { status: 'SUSPENDED' } }),
     systemPrisma.tenant.count({ where: { createdAt: { gte: since30 } } }),
     systemPrisma.tenant.findMany({ where: { createdAt: { gte: since12 } }, select: { createdAt: true } }),
     systemPrisma.rebillUnlinkedPayment.findMany({ where: { linkedAt: null }, distinct: ['subscriptionId'], select: { subscriptionId: true } }),
+    mercadoPagoHealthSummary(),
   ]);
   const months: Record<string, { month: string; tenantsCreated: number }> = {};
   for (let offset = 0; offset < 12; offset += 1) {
@@ -113,6 +115,7 @@ export async function dashboard(_req: Request, res: Response): Promise<void> {
     summary: {
       tenants: { total: tenantTotal, active: activeTenants, suspended: suspendedTenants, createdLast30Days: newTenants },
       unlinkedPayments: unlinked.length,
+      mercadoPago,
     },
     trends: Object.values(months),
   });

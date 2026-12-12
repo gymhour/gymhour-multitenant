@@ -151,6 +151,8 @@ export function fakePrisma() {
     mercadoPagoAccount: fakeModel({ unique: ['tenantId'] }),
     mercadoPagoOAuthState: fakeModel({ unique: ['stateHash'] }),
     mercadoPagoPendingNotification: fakeModel(),
+    platformAuditLog: fakeModel(),
+    platformUser: fakeModel({ unique: ['email'] }),
   };
   client.$transaction = async (fn: (tx: unknown) => unknown) => fn(client);
   return client;

@@ -596,6 +596,19 @@ export async function sendMercadoPagoReconnectEmail(email: string, data: { reaso
   await sendEmail(email, "Reconectá Mercado Pago en Gymhour", emailShell("linear-gradient(90deg,#f59e0b 0%, #f97316 100%)", "Reconectá Mercado Pago", "Los cobros online de cuotas están en pausa", body));
 }
 
+// --- Alertas para el equipo de Gymhour (ver platformAlerts.service.ts) ---
+
+export async function sendPlatformAlertEmail(email: string, data: { subject: string; reason: string; details: string[] }): Promise<void> {
+  const url = `${process.env.PLATFORM_FRONTEND_URL ?? ""}/audit`;
+  const body = `
+    <p>${escapeHtml(data.reason)}</p>
+    ${data.details.length ? `<ul>${data.details.map(detail => `<li>${escapeHtml(detail)}</li>`).join("")}</ul>` : ""}
+    <p>La alerta queda registrada en Auditoría del panel de plataforma.</p>
+    <div class="cta"><a class="btn" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Abrir Auditoría</a></div>
+  `;
+  await sendEmail(email, `[Gymhour] ${data.subject}`, emailShell("linear-gradient(90deg,#dc2626 0%, #f97316 100%)", data.subject, "Alerta para el equipo de Gymhour", body));
+}
+
 /**
  * Helpers:
  * - escapeHtml: evita inyección de caracteres en el template

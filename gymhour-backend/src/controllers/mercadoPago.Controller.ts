@@ -4,7 +4,9 @@ import {
   adhereDebit, cancelAllDebits, cancelDebit, cancelDebitForUser, debitStateForUser, listDebits,
   verifyDebit as verifyDebitCharges, verifyMyDebit,
 } from '../services/automaticDebit.service.js';
-import { MercadoPagoError, frontendUrl, verifyWebhookSignature } from '../services/mercadoPago.service.js';
+import {
+  MercadoPagoError, frontendUrl, unsignedWebhooksAllowed, verifyWebhookSignature,
+} from '../services/mercadoPago.service.js';
 import {
   MercadoPagoConnectionError, activeOnlineOperations, completeConnection, connectionStatus, disconnectAccount,
   startConnection,
@@ -22,6 +24,8 @@ const MP_ERRORS: Record<string, { status: number; message: string }> = {
   MP_NOT_CONNECTED: { status: 409, message: 'El gimnasio no tiene Mercado Pago conectado.' },
   MP_RECONNECT_REQUIRED: { status: 409, message: 'La conexión del gimnasio con Mercado Pago necesita reconectarse.' },
   MP_UNAVAILABLE: { status: 503, message: 'Mercado Pago no respondió. Probá de nuevo en unos minutos.' },
+  MP_INVALID_CLIENT: { status: 503, message: 'Los cobros con Mercado Pago no están disponibles en este momento. Ya le avisamos al equipo de Gymhour.' },
+  MP_RATE_LIMITED: { status: 503, message: 'Mercado Pago está recibiendo demasiados pedidos. Probá de nuevo en unos minutos.' },
 };
 
 function respondPaymentError(res: Response, error: unknown, action: string): void {
@@ -203,8 +207,9 @@ export async function mercadoPagoWebhook(req: Request, res: Response): Promise<v
   });
   // Mercado Pago firma todos los avisos con formato Webhooks. Uno sin firma no se procesa: aunque nunca se
   // confía en el cuerpo, haría consultar a Mercado Pago con el token de un gimnasio a pedido de cualquiera.
-  // Sin MP_WEBHOOK_SECRET solo se aceptan fuera de producción, para probar en local.
-  const unsignedAllowed = !secret && process.env.NODE_ENV !== 'production';
+  // Sin firma solo se aceptan para probar en local: sin MP_WEBHOOK_SECRET, con MP_ALLOW_UNSIGNED_WEBHOOKS=true
+  // y fuera de producción. No depende solo de NODE_ENV: si falta en el servidor, igual se rechazan.
+  const unsignedAllowed = unsignedWebhooksAllowed();
   if (signature === 'invalid' || (signature === 'missing' && !unsignedAllowed)) {
     console.error(signature === 'invalid' ? '[mercadopago] aviso con firma inválida' : '[mercadopago] aviso sin firma o sin MP_WEBHOOK_SECRET',
       { topic, resourceId });

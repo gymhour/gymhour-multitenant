@@ -92,8 +92,11 @@ function Dashboard() {
     label: new Intl.DateTimeFormat('es-AR', { month: 'short' }).format(new Date(`${item.month}-01T00:00:00Z`)).replace('.', ''),
   }));
   return <Page title="Dashboard" subtitle="Estado de los tenants y evolución de registros durante los últimos 12 meses.">
+    {summary.mercadoPago?.credentialsAlert && <div className="platform-warning" role="alert"><strong>Mercado Pago rechazó las credenciales de la app.</strong> No se pueden conectar gimnasios ni renovar tokens hasta corregir MP_CLIENT_ID y MP_CLIENT_SECRET en Railway (API y cron). Las conexiones de los gimnasios no quedaron en error. <Link to="/audit">Ver en Auditoría</Link></div>}
+    {summary.mercadoPago?.expiringSoon > 0 && <div className="platform-warning" role="alert"><strong>{summary.mercadoPago.expiringSoon === 1 ? '1 conexión de Mercado Pago vence' : `${summary.mercadoPago.expiringSoon} conexiones de Mercado Pago vencen`} en menos de 7 días sin haberse renovado.</strong> Revisá los errores de renovación en los logs del cron de Railway.</div>}
     {summary.unlinkedPayments > 0 && <div className="platform-warning"><strong>{summary.unlinkedPayments === 1 ? 'Hay 1 pago con tarjeta sin vincular.' : `Hay ${summary.unlinkedPayments} pagos con tarjeta sin vincular.`}</strong> Rebill los cobró, pero el gimnasio todavía no tiene acceso. <Link to="/pagos-sin-vincular">Revisarlos</Link></div>}
     <div className="platform-cards">{cards.map(([label, value, hint, Icon]) => <article key={label}><Icon/><span>{label}</span><strong>{value}</strong><small>{hint}</small></article>)}</div>
+    {summary.mercadoPago && (summary.mercadoPago.configured || summary.mercadoPago.connected > 0) && <MercadoPagoHealth health={summary.mercadoPago}/>}
     <section className="platform-panel platform-chart-panel">
       <div className="platform-section-heading"><div><h2>Evolución mensual</h2><p>Tenants registrados por mes</p></div><span>Últimos 12 meses</span></div>
       <div className="platform-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 12, right: 12, left: -18, bottom: 0 }}>
@@ -104,6 +107,21 @@ function Dashboard() {
       </AreaChart></ResponsiveContainer></div>
     </section>
   </Page>;
+}
+
+// Conexiones de los gimnasios con Mercado Pago. Los tokens se renuevan solos desde 30 días antes de vencer: el equipo
+// solo tiene que actuar si aparece una alerta (ver gymhour-backend/MERCADOPAGO.md, "Alertas para el equipo de Gymhour").
+function MercadoPagoHealth({ health }) {
+  const day = value => value ? new Intl.DateTimeFormat('es-AR', { dateStyle: 'medium' }).format(new Date(value)) : '—';
+  return <section className="platform-panel platform-mp-health">
+    <div className="platform-section-heading"><div><h2>Cobros con Mercado Pago</h2><p>Los tokens de los gimnasios se renuevan solos desde 30 días antes de vencer.</p></div></div>
+    <dl>
+      <dt>Credenciales de la app</dt><dd>{health.credentialsAlert ? `Rechazadas desde el ${day(health.credentialsAlert.at)}` : 'Sin alertas'}</dd>
+      <dt>Gimnasios conectados</dt><dd>{health.connected}</dd>
+      <dt>Para reconectar</dt><dd>{health.needReconnect === 0 ? 'Ninguno' : `${health.needReconnect} (al gimnasio ya le llegó el aviso)`}</dd>
+      <dt>Próxima renovación</dt><dd>{health.nextRenewalAt ? `${day(health.nextRenewalAt)} · el token vence el ${day(health.nextExpiryAt)}` : 'Sin conexiones'}</dd>
+    </dl>
+  </section>;
 }
 
 function StatusPill({ status }) { return <span className={`platform-status ${status.toLowerCase()}`}>{status === 'ACTIVE' ? 'Activo' : 'Suspendido'}</span>; }

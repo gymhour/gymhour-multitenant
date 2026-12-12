@@ -12,7 +12,8 @@ const access = vi.hoisted(() => ({ tenantPlanAccess: vi.fn() }));
 vi.mock('../src/services/planAccess.service.js', () => access);
 const notify = vi.hoisted(() => ({ notifyTenantAdmins: vi.fn() }));
 vi.mock('../src/services/billingNotifications.service.js', () => notify);
-vi.mock('../src/services/email.service.js', () => ({ sendMercadoPagoReconnectEmail: vi.fn() }));
+const email = vi.hoisted(() => ({ sendMercadoPagoReconnectEmail: vi.fn(), sendPlatformAlertEmail: vi.fn(async () => undefined) }));
+vi.mock('../src/services/email.service.js', () => email);
 
 import { MercadoPagoError } from '../src/services/mercadoPago.service.js';
 import {
@@ -102,6 +103,20 @@ describe('vuelta de Mercado Pago (callback)', () => {
     await expect(completeConnection(state, 'TG-code')).rejects.toMatchObject({ code: 'MODE_MISMATCH' });
   });
 
+  it('con las credenciales de la app mal cargadas, la conexión falla con MP_INVALID_CLIENT y se avisa al equipo', async () => {
+    process.env.PLATFORM_ALERT_EMAILS = 'ops@gymhour.com, pedro@gymhour.com';
+    try {
+      mp.exchangeAuthorizationCode.mockRejectedValue(new MercadoPagoError(503, 'MP_INVALID_CLIENT'));
+      const { state } = await begin();
+      await expect(completeConnection(state, 'TG-code')).rejects.toMatchObject({ code: 'MP_INVALID_CLIENT' });
+      expect(db.mercadoPagoAccount.rows).toHaveLength(0);
+      expect(db.platformAuditLog.rows[0]).toMatchObject({ action: 'MERCADOPAGO_CREDENCIALES_INVALIDAS', outcome: 'FAILURE' });
+      expect(email.sendPlatformAlertEmail.mock.calls.map(call => call[0])).toEqual(['ops@gymhour.com', 'pedro@gymhour.com']);
+    } finally {
+      delete process.env.PLATFORM_ALERT_EMAILS;
+    }
+  });
+
   it('no deja cambiar a otra cuenta de Mercado Pago con pagos en curso o débitos activos', async () => {
     await completeConnection((await begin()).state, 'TG-code');
     await db.debitoAutomatico.create({ data: { tenantId: 7, ID_Usuario: 5, activeKey: '7:5', status: 'ACTIVO', externalReference: 'ref-deb-1' } });
@@ -167,6 +182,39 @@ describe('token y renovación', () => {
     await expect(tokenFor(7)).rejects.toMatchObject({ code: 'MP_RECONNECT_REQUIRED' });
     expect(notify.notifyTenantAdmins).toHaveBeenCalledTimes(1);
     expect(await connectionStatus(7)).toMatchObject({ connected: true, status: 'ERROR', lastError: expect.any(String) });
+  });
+
+  it('un 429 en la renovación no deja la conexión en ERROR ni avisa: se renueva en el próximo intento', async () => {
+    db.mercadoPagoAccount.rows[0].tokenExpiresAt = new Date(Date.now() - 1000);
+    mp.refreshAccessToken.mockRejectedValueOnce(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
+    await expect(tokenFor(7)).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });
+    expect(db.mercadoPagoAccount.rows[0]).toMatchObject({ status: 'CONNECTED', lastError: null });
+    expect(notify.notifyTenantAdmins).not.toHaveBeenCalled();
+
+    mp.refreshAccessToken.mockResolvedValueOnce({ accessToken: 'APP_USR-renovado', refreshToken: 'TG-nuevo', userId: '99', expiresIn: 100_000, liveMode: true, scope: '' });
+    await expect(tokenFor(7)).resolves.toMatchObject({ accessToken: 'APP_USR-renovado' });
+    expect(mp.refreshAccessToken).toHaveBeenLastCalledWith('TG-refresh');
+  });
+
+  it('con el Client Secret mal cargado, la renovación no deja la conexión en ERROR ni avisa al gimnasio: avisa al equipo', async () => {
+    await db.platformUser.create({ data: { email: 'equipo@gymhour.com', active: true } });
+    db.mercadoPagoAccount.rows[0].tokenExpiresAt = new Date(Date.now() - 1000);
+    mp.refreshAccessToken.mockRejectedValue(new MercadoPagoError(503, 'MP_INVALID_CLIENT'));
+    await expect(tokenFor(7)).rejects.toMatchObject({ code: 'MP_INVALID_CLIENT' });
+    await expect(tokenFor(7)).rejects.toMatchObject({ code: 'MP_INVALID_CLIENT' });
+    expect(db.mercadoPagoAccount.rows[0]).toMatchObject({ status: 'CONNECTED', lastError: null });
+    expect(notify.notifyTenantAdmins).not.toHaveBeenCalled();
+    // Una sola alerta registrada y un solo mail al equipo, aunque fallen varias renovaciones.
+    expect(db.platformAuditLog.rows).toHaveLength(1);
+    expect(db.platformAuditLog.rows[0]).toMatchObject({ action: 'MERCADOPAGO_CREDENCIALES_INVALIDAS', outcome: 'FAILURE' });
+    expect(email.sendPlatformAlertEmail).toHaveBeenCalledTimes(1);
+    expect(email.sendPlatformAlertEmail).toHaveBeenCalledWith('equipo@gymhour.com', expect.objectContaining({ subject: 'Credenciales de Mercado Pago inválidas' }));
+
+    // Corregidas las credenciales, la próxima renovación funciona y marca la alerta como resuelta.
+    await new Promise(resolve => setTimeout(resolve, 5));
+    mp.refreshAccessToken.mockResolvedValue({ accessToken: 'APP_USR-renovado', refreshToken: 'TG-nuevo', userId: '99', expiresIn: 100_000, liveMode: true, scope: '' });
+    await expect(tokenFor(7)).resolves.toMatchObject({ accessToken: 'APP_USR-renovado' });
+    expect(db.platformAuditLog.rows.map((row: any) => row.outcome)).toEqual(['FAILURE', 'SUCCESS']);
   });
 
   it('si Mercado Pago responde 401 durante una operación, la conexión queda en ERROR', async () => {

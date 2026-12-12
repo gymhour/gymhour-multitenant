@@ -5,7 +5,7 @@ import { generateDueFeesForUser } from './feeCycle.service.js';
 import { feeDateString, feeToday, nextFeeStart, parseFeeDuration } from './feeDates.service.js';
 import {
   MercadoPagoError, cancelPreapproval, createPreapproval, frontendUrl, getAuthorizedPayment, getPayment,
-  getPreapproval, searchPaymentsByReference, updatePreapprovalAmount, type MercadoPagoPayment,
+  getPreapproval, searchAuthorizedPayments, searchPaymentsByReference, updatePreapprovalAmount, type MercadoPagoPayment,
 } from './mercadoPago.service.js';
 import { lockKeyFor, withTenantToken } from './mercadoPagoAccount.service.js';
 import {
@@ -328,7 +328,9 @@ export async function reconcileDebitCharges(
     .filter(payment => RECONCILED_STATUSES.includes(payment.status))
     .sort(byCreation);
   let registered = 0;
+  const seen = new Set<string>();
   for (const payment of payments) {
+    seen.add(payment.id);
     if (await systemPrisma.cuotaPago.findUnique({ where: { mpPaymentId: payment.id } })) {
       await applyPaymentUpdate(debit.tenantId, account, payment);
       continue;
@@ -336,6 +338,44 @@ export async function reconcileDebitCharges(
     if (payment.status !== 'approved') continue;
     const current = await systemPrisma.debitoAutomatico.findUniqueOrThrow({ where: { id: debit.id } });
     const result = await applyDebitPayment(current, account, payment, null);
+    if (['APLICADO', 'DUPLICADO', 'REVISAR'].includes(result)) registered += 1;
+  }
+  return registered + await reconcileAuthorizedPayments(debit, account, accessToken, seen);
+}
+
+// Segunda vía: los cobros de la suscripción (/authorized_payments/search). No depende de que el pago lleve la
+// referencia del débito, que la documentación de Mercado Pago no garantiza. Solo se consulta el pago cuando falta
+// registrarlo o cambió su estado. Si la búsqueda falla, no frena la conciliación del resto.
+async function reconcileAuthorizedPayments(
+  debit: DebitoAutomatico, account: MercadoPagoAccount, accessToken: string, seen: Set<string>,
+): Promise<number> {
+  if (!debit.preapprovalId) return 0;
+  let charges;
+  try {
+    charges = await searchAuthorizedPayments(accessToken, debit.preapprovalId);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === 'MP_RATE_LIMITED' || code === 'MP_UNAUTHORIZED') throw error;
+    console.error('[mercadopago] no se pudieron buscar los cobros de la suscripción', debit.id, code ?? (error as Error).message);
+    return 0;
+  }
+  const byDebitDate = (a: { debitDate: Date | null }, b: { debitDate: Date | null }) =>
+    (a.debitDate?.getTime() ?? 0) - (b.debitDate?.getTime() ?? 0);
+  let registered = 0;
+  for (const charge of charges.sort(byDebitDate)) {
+    if (!charge.paymentId || seen.has(charge.paymentId)) continue;
+    seen.add(charge.paymentId);
+    const known = await systemPrisma.cuotaPago.findUnique({ where: { mpPaymentId: charge.paymentId } });
+    if (known && (known.tenantId !== debit.tenantId || known.mpStatus === charge.paymentStatus)) continue;
+    if (!known && charge.paymentStatus && charge.paymentStatus !== 'approved') continue;
+    const payment = await getPayment(accessToken, charge.paymentId);
+    if (known) {
+      await applyPaymentUpdate(debit.tenantId, account, payment);
+      continue;
+    }
+    if (payment.status !== 'approved') continue;
+    const current = await systemPrisma.debitoAutomatico.findUniqueOrThrow({ where: { id: debit.id } });
+    const result = await applyDebitPayment(current, account, payment, charge.debitDate);
     if (['APLICADO', 'DUPLICADO', 'REVISAR'].includes(result)) registered += 1;
   }
   return registered;
@@ -367,8 +407,9 @@ export async function reconcileActiveDebits(tenantId: number): Promise<number> {
         const current = due ? await syncDebit(debit, account, accessToken) : debit;
         registered += await reconcileDebitCharges(current, account, accessToken);
       } catch (error) {
-        // Un token inválido corta todo el gimnasio; cualquier otro error corta solo ese débito.
-        if (error instanceof MercadoPagoError && error.code === 'MP_UNAUTHORIZED') throw error;
+        // Un token inválido corta todo el gimnasio, y un 429 de Mercado Pago, toda la tarea (ver
+        // mercadoPagoMaintenance.service.ts). Cualquier otro error corta solo ese débito.
+        if (error instanceof MercadoPagoError && ['MP_UNAUTHORIZED', 'MP_RATE_LIMITED'].includes(error.code)) throw error;
         console.error('[mercadopago] no se pudo conciliar el débito', debit.id, (error as Error).message);
       }
     }
@@ -455,6 +496,8 @@ export async function syncDebitAmounts(tenantId: number): Promise<number> {
     try {
       if (await syncDebitAmount(debit, Number(user.plan.precio))) updated += 1;
     } catch (error) {
+      // Un 429 de Mercado Pago frena toda la tarea: se sigue en la próxima corrida.
+      if (error instanceof MercadoPagoError && error.code === 'MP_RATE_LIMITED') throw error;
       console.error('[mercadopago] no se pudo ajustar el monto del débito', debit.id, (error as Error).message);
     }
   }

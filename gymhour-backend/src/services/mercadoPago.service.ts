@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { parseEncryptionKey } from './secretBox.service.js';
 
 // Cliente de la API de Mercado Pago para el cobro de cuotas a socios.
 //
@@ -9,6 +10,10 @@ import crypto from 'node:crypto';
 // no se use ninguna otra ruta. Ver MERCADOPAGO.md, "Permisos usados".
 
 const REQUEST_TIMEOUT_MS = 10_000;
+// 429 (demasiados pedidos): Mercado Pago no procesó el pedido, así que se puede repetir. Se reintenta hasta 2 veces
+// y, si sigue, se informa MP_RATE_LIMITED: un error transitorio, que nunca deja la conexión del gimnasio en ERROR.
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_MAX_WAIT_MS = 5_000;
 
 export const MERCADOPAGO_ROUTES = {
   oauthToken: { method: 'POST', path: () => '/oauth/token' },
@@ -23,7 +28,17 @@ export const MERCADOPAGO_ROUTES = {
   getPreapproval: { method: 'GET', path: (id: string) => `/preapproval/${id}` },
   updatePreapproval: { method: 'PUT', path: (id: string) => `/preapproval/${id}` },
   getAuthorizedPayment: { method: 'GET', path: (id: string) => `/authorized_payments/${id}` },
+  // Cobros de una suscripción (solo lectura). El parámetro es "<preapprovalId>:<offset>".
+  searchAuthorizedPayments: {
+    method: 'GET',
+    path: (param: string) => {
+      const [preapprovalId, offset] = param.split(':');
+      return `/authorized_payments/search?preapproval_id=${encodeURIComponent(preapprovalId)}&limit=${AUTHORIZED_PAGE_SIZE}&offset=${Number(offset) || 0}`;
+    },
+  },
 } as const;
+// Máximo que admite /authorized_payments/search por página.
+const AUTHORIZED_PAGE_SIZE = 15;
 
 type RouteName = keyof typeof MERCADOPAGO_ROUTES;
 
@@ -42,10 +57,51 @@ export const frontendUrl = () => env('FRONTEND_URL').replace(/\/$/, '');
 export const isTestMode = () => env('MP_TEST_MODE') === 'true';
 const apiBase = () => (env('MP_API_BASE_URL') || 'https://api.mercadopago.com').replace(/\/$/, '');
 const authBase = () => (env('MP_AUTH_BASE_URL') || 'https://auth.mercadopago.com').replace(/\/$/, '');
+// Los tokens de los gimnasios duran 180 días y se renuevan desde 30 días antes de vencer.
+export const TOKEN_REFRESH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 export const oauthRedirectUri = () => `${apiPublicUrl()}/pagos/mercadopago/oauth/callback`;
 
 export function isMercadoPagoConfigured(): boolean {
   return Boolean(env('MP_CLIENT_ID') && env('MP_CLIENT_SECRET') && env('MP_TOKEN_ENCRYPTION_KEY') && apiPublicUrl());
+}
+
+// Producción: NODE_ENV=production o el entorno "production" de Railway, por si falta NODE_ENV.
+export const isProductionRuntime = () => env('NODE_ENV') === 'production' || env('RAILWAY_ENVIRONMENT_NAME') === 'production';
+
+// Avisos sin firma: solo sin MP_WEBHOOK_SECRET, con el flag explícito y nunca en producción. Es para probar en local.
+export const unsignedWebhooksAllowed = () => !env('MP_WEBHOOK_SECRET')
+  && env('MP_ALLOW_UNSIGNED_WEBHOOKS') === 'true' && !isProductionRuntime();
+
+// Problemas de la configuración de Mercado Pago. Sin ninguna variable de Mercado Pago no hay problemas: la
+// función queda apagada ("Todavía no disponible"). Con alguna cargada, tienen que estar todas y ser válidas.
+// En producción, además: URLs https públicas, clave de webhooks y sin el modo de prueba viejo. Se valida al
+// arrancar la API (src/server.ts), que en producción no arranca si hay alguno. Ver MERCADOPAGO.md.
+export function mercadoPagoConfigProblems(): string[] {
+  const enabled = ['MP_CLIENT_ID', 'MP_CLIENT_SECRET', 'MP_TOKEN_ENCRYPTION_KEY', 'MP_WEBHOOK_SECRET'].some(name => env(name));
+  if (!enabled) return [];
+  const production = isProductionRuntime();
+  const problems: string[] = [];
+  for (const name of ['MP_CLIENT_ID', 'MP_CLIENT_SECRET', 'MP_TOKEN_ENCRYPTION_KEY', 'API_PUBLIC_URL', 'FRONTEND_URL']) {
+    if (!env(name)) problems.push(`Falta ${name}.`);
+  }
+  if (env('MP_TOKEN_ENCRYPTION_KEY')) {
+    try { parseEncryptionKey(env('MP_TOKEN_ENCRYPTION_KEY'), 'MP_TOKEN_ENCRYPTION_KEY'); } catch (error) { problems.push((error as Error).message); }
+  }
+  for (const name of ['API_PUBLIC_URL', 'FRONTEND_URL']) {
+    const value = env(name);
+    if (!value) continue;
+    let url: URL;
+    try { url = new URL(value); } catch { problems.push(`${name} no es una URL válida.`); continue; }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') { problems.push(`${name} tiene que empezar con https://.`); continue; }
+    if (url.search || url.hash) problems.push(`${name} no puede tener parámetros ni #.`);
+    if (production && url.protocol !== 'https:') {
+      problems.push(`${name} tiene que ser https: Mercado Pago no avisa ni vuelve solo a direcciones http.`);
+    }
+    if (production && /^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(url.hostname)) problems.push(`${name} no puede ser local en producción.`);
+  }
+  if (production && !env('MP_WEBHOOK_SECRET')) problems.push('Falta MP_WEBHOOK_SECRET: sin ella se rechazan todos los avisos de Mercado Pago.');
+  if (production && isTestMode()) problems.push('MP_TEST_MODE=true es solo para credenciales de prueba TEST-. En producción va en false o sin definir.');
+  return problems;
 }
 
 // --- Validación de identificadores (nunca se arma una URL con datos sin validar) ---
@@ -60,23 +116,44 @@ const assertId = (value: string, pattern: RegExp) => {
 
 // --- Pedido genérico, limitado a las rutas permitidas ---
 
+// Cuánto esperar antes de repetir un pedido que respondió 429: lo que pida Mercado Pago en Retry-After (segundos o
+// fecha) o, si no lo indica, 1 s y después 2 s. Si pide esperar más que el máximo, null: no se espera dentro de un
+// pedido, se informa MP_RATE_LIMITED y se reintenta después (Mercado Pago repite el aviso, el cron corre mañana).
+export function rateLimitDelayMs(retryAfter: string | null | undefined, attempt: number, now = Date.now()): number | null {
+  let ms: number | null = null;
+  const value = (retryAfter ?? '').trim();
+  if (/^\d+(\.\d+)?$/.test(value)) ms = Number(value) * 1000;
+  else if (value && !Number.isNaN(Date.parse(value))) ms = Math.max(0, Date.parse(value) - now);
+  if (ms === null) ms = 1000 * 2 ** attempt;
+  return ms <= RATE_LIMIT_MAX_WAIT_MS ? ms : null;
+}
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 async function mpRequest(route: RouteName, options: { token?: string; param?: string; body?: unknown } = {}): Promise<any> {
   const definition = MERCADOPAGO_ROUTES[route];
   const path = (definition.path as (param: string) => string)(options.param ?? '');
   let response: Response;
-  try {
-    response = await fetch(`${apiBase()}${path}`, {
-      method: definition.method,
-      headers: {
-        accept: 'application/json',
-        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-        ...(options.body ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch {
-    throw new MercadoPagoError(503, 'MP_UNAVAILABLE');
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await fetch(`${apiBase()}${path}`, {
+        method: definition.method,
+        headers: {
+          accept: 'application/json',
+          ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+          ...(options.body ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch {
+      throw new MercadoPagoError(503, 'MP_UNAVAILABLE');
+    }
+    if (response.status !== 429) break;
+    const delay = attempt < RATE_LIMIT_RETRIES ? rateLimitDelayMs(response.headers?.get?.('retry-after'), attempt) : null;
+    if (delay === null) throw new MercadoPagoError(503, 'MP_RATE_LIMITED');
+    await response.text().catch(() => undefined);
+    await wait(delay);
   }
   const text = await response.text();
   let data: any = null;
@@ -84,6 +161,9 @@ async function mpRequest(route: RouteName, options: { token?: string; param?: st
   if (response.ok) return data;
   // Nunca se incluyen tokens ni el cuerpo completo en el error.
   const detail = typeof data?.message === 'string' ? data.message.slice(0, 200) : undefined;
+  // Client ID o Client Secret de la app mal cargados (Mercado Pago responde 400 invalid_client). Es un problema de
+  // Gymhour, no de cada gimnasio: nunca deja una conexión en ERROR y se le avisa al equipo (mercadoPagoAlerts.service.ts).
+  if (data?.error === 'invalid_client') throw new MercadoPagoError(503, 'MP_INVALID_CLIENT', detail);
   // 401: el token no sirve (hay que reconectar). 403: el token sirve, pero no tiene acceso a ese recurso,
   // por ejemplo un pago de otra cuenta. Un 403 no desconecta al gimnasio.
   if (response.status === 401) throw new MercadoPagoError(response.status, 'MP_UNAUTHORIZED', detail);
@@ -150,6 +230,28 @@ export async function refreshAccessToken(refreshToken: string): Promise<MercadoP
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
   } }));
+}
+
+// Verifica el Client ID y el Client Secret sin usar ningún token real: pide una renovación con un refresh token
+// inventado. Mercado Pago valida primero la app y después el token: con la app mal cargada responde
+// invalid_client, y con la app bien, invalid_grant por el token inventado. Usa la misma ruta que las renovaciones.
+export async function checkAppCredentials(): Promise<'valid' | 'invalid' | 'unknown'> {
+  try {
+    await mpRequest('oauthToken', { body: {
+      client_id: env('MP_CLIENT_ID'),
+      client_secret: env('MP_CLIENT_SECRET'),
+      grant_type: 'refresh_token',
+      refresh_token: 'TG-gymhour-verificacion-de-credenciales',
+    } });
+    return 'valid';
+  } catch (error) {
+    if (!(error instanceof MercadoPagoError)) return 'unknown';
+    if (error.code === 'MP_INVALID_CLIENT') return 'invalid';
+    // Rechazó el token inventado: la app pasó la validación.
+    if (error.code === 'MP_INVALID_GRANT' || error.code === 'MP_BAD_REQUEST') return 'valid';
+    // Caído, 429 u otra respuesta: no se puede saber, no se avisa.
+    return 'unknown';
+  }
 }
 
 export async function getCurrentUser(token: string): Promise<{ id: string; nickname: string | null; email: string | null }> {
@@ -307,18 +409,40 @@ export type MercadoPagoAuthorizedPayment = {
   paymentStatus: string | null;
 };
 
+const normalizeAuthorizedPayment = (data: any): MercadoPagoAuthorizedPayment => ({
+  id: String(data.id),
+  preapprovalId: typeof data.preapproval_id === 'string' ? data.preapproval_id : null,
+  status: String(data.status ?? ''),
+  amount: Number(data.transaction_amount ?? 0),
+  debitDate: toDate(data.debit_date),
+  paymentId: data.payment?.id !== undefined && data.payment?.id !== null ? String(data.payment.id) : null,
+  paymentStatus: typeof data.payment?.status === 'string' ? data.payment.status : null,
+});
+
 export async function getAuthorizedPayment(token: string, authorizedPaymentId: string): Promise<MercadoPagoAuthorizedPayment> {
   const data = await mpRequest('getAuthorizedPayment', { token, param: assertId(authorizedPaymentId, PAYMENT_ID) });
   if (data?.id === undefined || data?.id === null) throw new MercadoPagoError(502, 'MP_BAD_AUTHORIZED_PAYMENT');
-  return {
-    id: String(data.id),
-    preapprovalId: typeof data.preapproval_id === 'string' ? data.preapproval_id : null,
-    status: String(data.status ?? ''),
-    amount: Number(data.transaction_amount ?? 0),
-    debitDate: toDate(data.debit_date),
-    paymentId: data.payment?.id !== undefined && data.payment?.id !== null ? String(data.payment.id) : null,
-    paymentStatus: typeof data.payment?.status === 'string' ? data.payment.status : null,
+  return normalizeAuthorizedPayment(data);
+}
+
+// Cobros recientes de una suscripción, sin depender de que los pagos lleven la referencia del débito. La documentación
+// no dice en qué orden vienen: se piden la primera página y, si hay más, la última. Así entran los 15 más recientes
+// en cualquiera de los dos órdenes, con 2 pedidos como máximo.
+export async function searchAuthorizedPayments(token: string, preapprovalId: string): Promise<MercadoPagoAuthorizedPayment[]> {
+  const id = assertId(preapprovalId, PREAPPROVAL_ID);
+  const page = async (offset: number) => {
+    const data = await mpRequest('searchAuthorizedPayments', { token, param: `${id}:${offset}` });
+    return {
+      results: (Array.isArray(data?.results) ? data.results : []).filter((item: any) => item?.id !== undefined && item?.id !== null),
+      total: Number(data?.paging?.total ?? 0),
+    };
   };
+  const first = await page(0);
+  const results = [...first.results];
+  if (first.total > AUTHORIZED_PAGE_SIZE) results.push(...(await page(first.total - AUTHORIZED_PAGE_SIZE)).results);
+  const unique = new Map<string, MercadoPagoAuthorizedPayment>();
+  for (const item of results) unique.set(String(item.id), normalizeAuthorizedPayment(item));
+  return Array.from(unique.values()).filter(item => item.preapprovalId === id);
 }
 
 // --- Firma de los avisos (webhooks) ---
