@@ -193,11 +193,19 @@ Los avisos se procesan aunque el gimnasio haya bajado de plan o esté bloqueado:
 
 **Lo que ve el socio** (agregado el 14 de diciembre de 2026). La cuota impaga de antes del primer cobro no la cubre el débito, y Mercado Pago muestra ese tiempo como "días gratis". Para que el socio no crea que ya está pagada:
 - **Antes de adherirse:** `GET /pagos/mi-estado` trae `debitoPropuesto` (`debitPreviewForUser`), con la fecha y el monto del primer cobro y las cuotas impagas anteriores (`cuotasAparte`). La tarjeta muestra "El primer cobro es el …" y, si hay cuotas aparte, "Tu cuota actual ($…, vence el …) se paga aparte. El débito empieza el …".
-- **Al volver de Mercado Pago** (`?debito=`): si queda una cuota impaga que el débito no cubre, aparece un aviso con **Pagar ahora**, que abre el checkout de esa cuota.
+- **Cuando queda autorizado** (al volver de Mercado Pago o mientras Cuotas espera, ver "Autorización en otra ventana"): si queda una cuota impaga que el débito no cubre, aparece un aviso con **Pagar ahora**, que abre el checkout de esa cuota.
 
 **Frecuencia:** `MONTHS:n` se cobra cada n meses; `WEEKS:n`, cada 7·n días.
 
-Se crea la suscripción (`POST /preapproval`, `status: pending`) con el token del gimnasio, y el socio la autoriza en su `init_point`. Al volver (`?debito=<ref>`) o con el aviso de Mercado Pago, queda `ACTIVO`. Si nadie la autoriza en 48 horas, el cron la cancela.
+Se crea la suscripción (`POST /preapproval`, `status: pending`) con el token del gimnasio, y el socio la autoriza en su `init_point`. Al volver (`?debito=<ref>`) o con el aviso de Mercado Pago, queda `ACTIVO`. Si nadie la autoriza en 48 horas, el cron la cancela. La descripción (`reason`, gimnasio · plan) se corta en 60 caracteres: con más, Mercado Pago responde 400.
+
+**Autorización en otra ventana** (agregado el 14 de diciembre de 2026). Al suscribirse, Mercado Pago hace un cobro de validación de un monto mínimo, que después devuelve. Si ese cobro falla, termina en una pantalla de error ("No pudimos procesar tu pago") y no vuelve al `back_url`, aunque la suscripción quede autorizada. Pasó en producción con "dinero disponible": llegó el mail de la suscripción y figuraba en Mercado Pago. Mercado Pago no tiene `auto_return` para suscripciones ni permite limitar los medios de pago de una suscripción sin plan. Por eso Gymhour no depende de esa vuelta:
+- La tarjeta abre el `init_point` en otra ventana, en el mismo clic, para que el navegador no la bloquee. Si el navegador no la deja abrir, va en la misma pestaña, como antes.
+- Mientras tanto, Cuotas pide `GET /pagos/mi-estado` cada 3 segundos, hasta 10 minutos o hasta que el socio cierre esa ventana. También lo pide cada vez que el socio vuelve a la pestaña.
+- Con el débito pendiente, `mi-estado` lo consulta a Mercado Pago (`syncPendingDebit`) como mucho cada 3 segundos. No espera al aviso.
+- Cuando lo ve autorizado, Cuotas cierra la ventana de Mercado Pago, aunque esté en la pantalla de error. Después avisa "Tu débito automático quedó activo." y, si hay una cuota impaga que el débito no cubre, muestra **Pagar ahora**.
+- Si Mercado Pago sí vuelve por el `back_url` dentro de esa ventana, la página verifica el débito y la ventana se cierra sola.
+- En iPhone el navegador pausa la pestaña de Gymhour mientras el socio está en Mercado Pago. Si Mercado Pago termina en el error, el socio vuelve a la pestaña de Gymhour a mano y ahí ve el resultado.
 
 **Si Mercado Pago rechaza la suscripción** (400), el socio ve `DEBITO_RECHAZADO`. El motivo exacto queda en los logs de la API:
 - La línea es `[mercadopago] Mercado Pago rechazó la suscripción del débito`, con el mensaje de Mercado Pago, el monto, la frecuencia, la fecha del primer cobro y si el email coincide con el de Gymhour. No se escribe el email.
@@ -400,7 +408,7 @@ Migraciones: `20261119000100_late_fee`, `20261119000200_mercadopago_payments` y 
 | `GET /pagos/avisos` · `POST /pagos/avisos/:id/revisado` | Admin | Avisos |
 | `GET /pagos/debitos` · `POST /pagos/debitos/:id/cancelar` | Admin | Débitos de los socios |
 | `POST /pagos/debitos/:id/verificar` | Admin | Actualiza el débito y registra los cobros que falten |
-| `GET /pagos/mi-estado` | Socio | Si puede pagar online, su pago en curso, su débito y, si todavía no se adhirió, el primer cobro y las cuotas que se pagan aparte (`debitoPropuesto`) |
+| `GET /pagos/mi-estado` | Socio | Si puede pagar online, su pago en curso, su débito (si está pendiente, antes lo consulta a Mercado Pago) y, si todavía no se adhirió, el primer cobro y las cuotas que se pagan aparte (`debitoPropuesto`) |
 | `POST /pagos/cuotas/:id/checkout` | Socio, Pro | Iniciar o retomar el pago de una cuota |
 | `POST /pagos/intentos/:ref/verificar` | Socio (lo suyo) o admin | Verificar un pago |
 | `POST /pagos/debito` · `/debito/verificar` · `/debito/cancelar` | Socio | Adherirse, verificar (autorización y cobros que falten) y darse de baja |

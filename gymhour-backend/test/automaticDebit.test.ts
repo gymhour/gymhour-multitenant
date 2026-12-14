@@ -27,6 +27,7 @@ import { MercadoPagoError } from '../src/services/mercadoPago.service.js';
 import {
   adhereDebit, applyDebitPayment, cancelDebit, debitFrequency, firstDebitDate, onUserPlanChange, reconcileActiveDebits,
   reconcileDebitCharges, syncDebit, syncDebitAmounts, syncDebitsWithPlan, verifyDebit, debitPreviewForUser,
+  syncPendingDebit,
 } from '../src/services/automaticDebit.service.js';
 import { feeToday } from '../src/services/feeDates.service.js';
 
@@ -175,6 +176,48 @@ describe('adhesión', () => {
     await expect(adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'a@b.com' })).resolves.toMatchObject({ id: first.id, resumed: true });
     db.debitoAutomatico.rows[0].status = 'ACTIVO';
     await expect(adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'a@b.com' })).rejects.toMatchObject({ code: 'DEBITO_ACTIVO' });
+  });
+
+  it('la descripción de la suscripción no pasa de 60 caracteres, el máximo que acepta Mercado Pago', async () => {
+    db.tenant.rows[0].name = 'Gimnasio Municipal de Villa Carlos Paz y Alrededores';
+    await adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'socio@example.com' });
+    expect(mp.createPreapproval.mock.calls[0][1].reason).toBe('Gimnasio Municipal de Villa Carlos Paz y Alrededores · Mensu');
+  });
+});
+
+describe('débito sin autorizar', () => {
+  const preapproval = (status: string) => ({ status, externalReference: 'deb-ref', collectorId: '99', nextPaymentDate: utcDay(1), initPoint: null });
+
+  it('cuando el socio pide su estado se consulta a Mercado Pago, como mucho cada 3 segundos', async () => {
+    await seedDebit({ status: 'PENDIENTE' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      mp.getPreapproval.mockResolvedValue(preapproval('pending'));
+      await syncPendingDebit(7, 1);
+      await syncPendingDebit(7, 1);
+      expect(mp.getPreapproval).toHaveBeenCalledTimes(1);
+      expect(db.debitoAutomatico.rows[0].status).toBe('PENDIENTE');
+
+      clock.mockReturnValue(1_003_000);
+      mp.getPreapproval.mockResolvedValue(preapproval('authorized'));
+      await syncPendingDebit(7, 1);
+      expect(mp.getPreapproval).toHaveBeenCalledTimes(2);
+      expect(db.debitoAutomatico.rows[0].status).toBe('ACTIVO');
+
+      // Ya autorizado, no se vuelve a consultar.
+      clock.mockReturnValue(1_010_000);
+      await syncPendingDebit(7, 1);
+      expect(mp.getPreapproval).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('sin débito, o con uno ya autorizado, no consulta a Mercado Pago', async () => {
+    await syncPendingDebit(7, 1);
+    await seedDebit({ status: 'ACTIVO' });
+    await syncPendingDebit(7, 1);
+    expect(mp.getPreapproval).not.toHaveBeenCalled();
   });
 });
 

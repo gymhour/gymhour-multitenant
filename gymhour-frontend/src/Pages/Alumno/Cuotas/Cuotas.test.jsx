@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import apiService from '../../../services/apiService';
@@ -33,6 +33,8 @@ const renderCuotas = (path = '/alumno/cuotas') => render(<MemoryRouter initialEn
 beforeEach(() => {
   jest.clearAllMocks();
   Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, assign: jest.fn() } });
+  // Por defecto el navegador no deja abrir otra ventana: Mercado Pago se abre en la misma.
+  window.open = jest.fn(() => null);
   apiService.getCuotasUsuario.mockResolvedValue([cuota(), cuota({ ID_Cuota: 11, vencida: false, recargoSugerido: null })]);
   apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debito: null });
 });
@@ -83,6 +85,72 @@ it('el socio se adhiere al débito automático con su email de Mercado Pago', as
   fireEvent.click(screen.getByRole('button', { name: 'Adherirme al débito automático' }));
   await waitFor(() => expect(apiService.adhereAutomaticDebit).toHaveBeenCalledWith('otro@mp.com'));
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith('https://www.mercadopago.com.ar/subscriptions/x'));
+});
+
+describe('autorización del débito en otra ventana', () => {
+  const initPoint = 'https://www.mercadopago.com.ar/subscriptions/x';
+  const pending = { id: 'deb_1', status: 'PENDIENTE', amount: 25000, startDate: '2026-12-18T00:00:00.000Z', nextChargeDate: null, initPoint };
+  const fakeWindow = () => ({ closed: false, close: jest.fn(), location: { href: '' }, document: { title: '', body: { textContent: '' } } });
+
+  it('abre Mercado Pago en otra ventana y, cuando se autoriza, la cierra y avisa la cuota que se paga aparte', async () => {
+    const popup = fakeWindow();
+    window.open = jest.fn(() => popup);
+    apiService.adhereAutomaticDebit.mockResolvedValue({ initPoint });
+    apiService.getMyPaymentState
+      .mockResolvedValueOnce({ disponible: true, intentoActivo: null, debito: null })
+      .mockResolvedValue({ disponible: true, intentoActivo: null, debito: pending });
+    renderCuotas();
+    fireEvent.click(await screen.findByRole('button', { name: 'Adherirme al débito automático' }));
+    await waitFor(() => expect(popup.location.href).toBe(initPoint));
+    expect(window.open).toHaveBeenCalledWith('', 'gymhour-mercadopago', expect.any(String));
+    expect(window.location.assign).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Autorizá el débito en la ventana de Mercado Pago/)).toBeTruthy();
+
+    // Mercado Pago lo autoriza, aunque su ventana termine en una pantalla de error. Al volver a esta pestaña se ve.
+    apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debito: { ...pending, status: 'ACTIVO' } });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(popup.close).toHaveBeenCalled());
+    expect(toast.success).toHaveBeenCalledWith('Tu débito automático quedó activo.', { toastId: 'debito-activo' });
+    expect(await screen.findByText(/Tenés 2 cuotas impagas/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar ahora' }));
+    await waitFor(() => expect(apiService.startCuotaCheckout).toHaveBeenCalledWith(10));
+  });
+
+  it('si Mercado Pago rechaza el débito al crearlo, cierra la ventana que había abierto', async () => {
+    const popup = fakeWindow();
+    window.open = jest.fn(() => popup);
+    apiService.adhereAutomaticDebit.mockRejectedValue(new Error('Mercado Pago no aceptó el débito.'));
+    renderCuotas();
+    fireEvent.click(await screen.findByRole('button', { name: 'Adherirme al débito automático' }));
+    await waitFor(() => expect(popup.close).toHaveBeenCalled());
+    expect(toast.error).toHaveBeenCalledWith('Mercado Pago no aceptó el débito.');
+  });
+
+  it('con el débito pendiente, "Autorizar en Mercado Pago" lo abre en otra ventana', async () => {
+    const popup = fakeWindow();
+    window.open = jest.fn(() => popup);
+    apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debito: pending });
+    renderCuotas();
+    fireEvent.click(await screen.findByRole('button', { name: 'Autorizar en Mercado Pago' }));
+    expect(window.open).toHaveBeenCalledWith(initPoint, 'gymhour-mercadopago', expect.any(String));
+    expect(await screen.findByRole('button', { name: 'Volver a abrir Mercado Pago' })).toBeTruthy();
+  });
+
+  it('si vuelve por el back_url en la ventana que abrió Cuotas, verifica y la cierra', async () => {
+    const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+    Object.defineProperty(window, 'opener', { configurable: true, value: {
+      closed: false, location: { origin: window.location.origin, pathname: '/alumno/cuotas' },
+    } });
+    try {
+      apiService.verifyMyAutomaticDebit.mockResolvedValue({ status: 'ACTIVO' });
+      renderCuotas('/alumno/cuotas?debito=deb-ref');
+      await waitFor(() => expect(apiService.verifyMyAutomaticDebit).toHaveBeenCalled());
+      await waitFor(() => expect(close).toHaveBeenCalled());
+    } finally {
+      Object.defineProperty(window, 'opener', { configurable: true, value: null });
+      close.mockRestore();
+    }
+  });
 });
 
 it('con un débito rechazado ofrece actualizar la tarjeta o pagar por otro medio, cancelando el débito', async () => {

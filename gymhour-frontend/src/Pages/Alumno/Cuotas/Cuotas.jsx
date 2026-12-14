@@ -1,5 +1,5 @@
 import { getCurrentUserId } from '../../../authSession';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import SidebarMenu from '../../../Components/SidebarMenu/SidebarMenu';
 import './Cuotas.css';
@@ -23,6 +23,23 @@ const timeOf = value => value
   ? new Date(value).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })
   : '';
 
+// Débito ya autorizado en Mercado Pago (los que no están pendientes ni cancelados).
+const AUTHORIZED_DEBIT = ['ACTIVO', 'CON_RECHAZO', 'PAUSADO'];
+// Mientras el socio autoriza en la ventana de Mercado Pago, el estado se consulta cada 3 segundos, hasta 10 minutos.
+const DEBIT_POLL_MS = 3000;
+const DEBIT_WAIT_MS = 10 * 60 * 1000;
+
+// Esta página se abrió en la ventana de Mercado Pago que abrió la pantalla de Cuotas (vuelta por back_url).
+const openedFromCuotas = () => {
+  try {
+    const { opener } = window;
+    return Boolean(opener && !opener.closed && opener.location.origin === window.location.origin
+      && opener.location.pathname.startsWith('/alumno/cuotas'));
+  } catch (error) {
+    return false; // La abrió otro sitio.
+  }
+};
+
 const Cuotas = () => {
   const { tenant, user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -32,8 +49,13 @@ const Cuotas = () => {
   const [payState, setPayState] = useState({ disponible: false, intentoActivo: null, debito: null });
   const [busyCuota, setBusyCuota] = useState(null);
   const [verifying, setVerifying] = useState(false);
-  // El socio acaba de volver de adherirse al débito en Mercado Pago (?debito=).
-  const [debitReturned, setDebitReturned] = useState(false);
+  // El débito se acaba de autorizar en esta visita: al volver de Mercado Pago o mientras esta pantalla esperaba.
+  const [debitJustAuthorized, setDebitJustAuthorized] = useState(false);
+  // Ventana de Mercado Pago donde el socio está autorizando el débito (ver AutomaticDebitCard).
+  const mpWindow = useRef(null);
+  const [awaitingDebit, setAwaitingDebit] = useState(false);
+  const lastDebitStatus = useRef(null);
+  const polling = useRef(false);
 
   const settings = tenant?.settings || {};
   const accountHolder = settings.paymentAccountHolder || CLIENT_SETUP.payment.accountHolder;
@@ -117,6 +139,22 @@ const Cuotas = () => {
     await Promise.all([fetchCuotas(), fetchPayState()]);
   }, [fetchCuotas, fetchPayState]);
 
+  // Consulta del estado mientras se espera la autorización: el backend consulta a Mercado Pago un débito pendiente.
+  const pollPayState = useCallback(async () => {
+    if (polling.current) return;
+    polling.current = true;
+    try {
+      await fetchPayState();
+    } finally {
+      polling.current = false;
+    }
+  }, [fetchPayState]);
+
+  const notifyDebitAuthorized = useCallback(() => {
+    toast.success('Tu débito automático quedó activo.', { toastId: 'debito-activo' });
+    setDebitJustAuthorized(true);
+  }, []);
+
   useEffect(() => { refreshAll(); }, [refreshAll]);
 
   // Vuelta desde Mercado Pago: ?pago=<referencia> (botón de pago) o ?debito=<referencia> (débito).
@@ -139,10 +177,15 @@ const Cuotas = () => {
           const [kind, text] = PAYMENT_RESULT[result.status] || ['info', 'Estamos revisando tu pago.'];
           toast[kind](result.status === 'APROBADO' && result.mpPaymentId ? `${text}. Op. N° ${result.mpPaymentId}` : text);
         } else {
-          setDebitReturned(true);
           const result = await apiService.verifyMyAutomaticDebit();
-          if (result?.status === 'ACTIVO') toast.success('Tu débito automático quedó activo.');
-          else if (result?.status === 'PENDIENTE') toast.info('Todavía no vemos la autorización en Mercado Pago. Probá verificar en unos minutos.');
+          // Si volvió en la ventana que abrió la pantalla de Cuotas, esa pantalla ya está esperando la autorización
+          // y se entera sola: esta ventana se cierra y el socio vuelve a donde estaba.
+          if (openedFromCuotas()) window.close();
+          if (result?.status === 'ACTIVO') notifyDebitAuthorized();
+          else if (result?.status === 'PENDIENTE') {
+            toast.info('Todavía no vemos la autorización en Mercado Pago. Te avisamos acá apenas la veamos.');
+            setAwaitingDebit(true);
+          }
         }
       } catch (err) {
         toast.error(err.message);
@@ -152,6 +195,67 @@ const Cuotas = () => {
     })();
     // Se procesa una sola vez por vuelta.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const debitStatus = payState.debito?.status || null;
+  const debitPending = debitStatus === 'PENDIENTE';
+
+  // El débito dejó de estar pendiente mientras el socio estaba en esta pantalla. Si quedó autorizado, se cierra la
+  // ventana de Mercado Pago (aunque haya terminado en una pantalla de error) y se avisa acá.
+  useEffect(() => {
+    const previous = lastDebitStatus.current;
+    lastDebitStatus.current = debitStatus;
+    if (previous !== 'PENDIENTE' || debitStatus === 'PENDIENTE') return;
+    try { mpWindow.current?.close(); } catch (err) { /* ya estaba cerrada */ }
+    mpWindow.current = null;
+    setAwaitingDebit(false);
+    if (AUTHORIZED_DEBIT.includes(debitStatus)) {
+      notifyDebitAuthorized();
+      fetchCuotas();
+    }
+  }, [debitStatus, notifyDebitAuthorized, fetchCuotas]);
+
+  // Mientras el socio autoriza, se consulta el estado cada 3 segundos. Si cierra la ventana de Mercado Pago sin
+  // autorizar, o pasan 10 minutos, se consulta una última vez y se deja de esperar: queda el botón para verificar.
+  useEffect(() => {
+    if (!awaitingDebit || !debitPending) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const startedAt = Date.now();
+    const tick = async () => {
+      const windowClosed = Boolean(mpWindow.current?.closed);
+      await pollPayState();
+      if (cancelled) return;
+      if (windowClosed || Date.now() - startedAt > DEBIT_WAIT_MS) {
+        setAwaitingDebit(false);
+        return;
+      }
+      timer = setTimeout(tick, DEBIT_POLL_MS);
+    };
+    timer = setTimeout(tick, DEBIT_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [awaitingDebit, debitPending, pollPayState]);
+
+  // Con el débito pendiente, al volver a esta pestaña (por ejemplo, desde Mercado Pago) se consulta otra vez.
+  useEffect(() => {
+    if (!debitPending) return undefined;
+    const onReturn = () => {
+      if (document.visibilityState !== 'hidden') pollPayState();
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [debitPending, pollPayState]);
+
+  const handleAuthorizationOpened = useCallback(popup => {
+    mpWindow.current = popup;
+    setAwaitingDebit(true);
   }, []);
 
   const startPayment = async (cuota) => {
@@ -193,13 +297,12 @@ const Cuotas = () => {
     .filter(Boolean)
     .map(c => ({ total: feeTotal(c), vence: c.vence }));
 
-  // Al volver de adherirse: si quedó una cuota impaga que el débito no cubre, se avisa con "Pagar ahora".
+  // Recién autorizado: si quedó una cuota impaga que el débito no cubre, se avisa con "Pagar ahora".
   const debit = payState.debito;
-  const debitCovering = Boolean(debit && ['PENDIENTE', 'ACTIVO', 'CON_RECHAZO', 'PAUSADO'].includes(debit.status));
   const uncovered = cuotas
     .filter(c => !c.pagada && !c.cubiertaPorDebito)
     .sort((a, b) => new Date(a.fechaInicio || a.vence) - new Date(b.fechaInicio || b.vence));
-  const showDebitReturnNotice = debitReturned && debitCovering && uncovered.length > 0;
+  const showDebitReturnNotice = debitJustAuthorized && AUTHORIZED_DEBIT.includes(debitStatus) && uncovered.length > 0;
   const debitStart = debit?.nextChargeDate || debit?.startDate;
 
   const paymentAction = (c) => {
@@ -262,6 +365,8 @@ const Cuotas = () => {
             plan={plan}
             preview={payState.debitoPropuesto}
             separateFees={separateFees}
+            awaitingAuthorization={awaitingDebit}
+            onAuthorizationOpened={handleAuthorizationOpened}
             defaultEmail={user?.email}
             formatCurrency={formatCurrency}
             onChange={refreshAll}

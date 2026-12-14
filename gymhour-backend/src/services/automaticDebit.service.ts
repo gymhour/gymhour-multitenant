@@ -20,6 +20,11 @@ import { runWithTenantContext } from './tenantContext.service.js';
 
 const DAY_MS = 86_400_000;
 const PENDING_DEBIT_TTL_MS = 48 * 60 * 60 * 1000;
+// Mientras el socio autoriza, su pantalla consulta el estado cada 3 segundos (ver syncPendingDebit).
+const PENDING_DEBIT_CHECK_MS = 3_000;
+const pendingDebitChecks = new Map<string, number>();
+// Mercado Pago rechaza con un 400 una descripción (reason) de más de 60 caracteres.
+const MP_REASON_MAX = 60;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const activeKeyFor = (tenantId: number, userId: number) => `${tenantId}:${userId}`;
@@ -129,7 +134,7 @@ export async function adhereDebit(input: { tenantId: number; userId: number; pay
     }
     try {
       const preapproval = await createPreapproval(accessToken, {
-        reason: `${tenant.name} · ${user.plan!.nombre}`.slice(0, 250),
+        reason: `${tenant.name} · ${user.plan!.nombre}`.slice(0, MP_REASON_MAX),
         external_reference: externalReference,
         payer_email: payerEmail,
         auto_recurring: {
@@ -584,6 +589,19 @@ export async function debitPreviewForUser(tenantId: number, userId: number) {
     orderBy: { fechaInicio: 'asc' }, select: { ID_Cuota: true },
   });
   return { primerCobro: startDate, monto: amount, cuotasAparte: separate.map(cuota => cuota.ID_Cuota) };
+}
+
+// Débito que el socio todavía no autorizó: se consulta a Mercado Pago cuando su pantalla pide el estado, como mucho
+// cada 3 segundos. Así la pantalla ve la autorización aunque el aviso de Mercado Pago se demore o el socio no vuelva
+// por el back_url (Mercado Pago puede terminar en una pantalla de error por el cobro de validación, ver MERCADOPAGO.md).
+export async function syncPendingDebit(tenantId: number, userId: number) {
+  const debit = await systemPrisma.debitoAutomatico.findUnique({ where: { activeKey: activeKeyFor(tenantId, userId) } });
+  if (!debit?.preapprovalId || debit.status !== 'PENDIENTE') return;
+  const now = Date.now();
+  if (now - (pendingDebitChecks.get(debit.id) ?? 0) < PENDING_DEBIT_CHECK_MS) return;
+  for (const [id, checkedAt] of pendingDebitChecks) if (now - checkedAt > 60_000) pendingDebitChecks.delete(id);
+  pendingDebitChecks.set(debit.id, now);
+  await withTenantToken(tenantId, ({ account, accessToken }) => syncDebit(debit, account, accessToken));
 }
 
 // El socio verifica su débito: estado de la autorización y cobros que todavía no figuren en Gymhour.

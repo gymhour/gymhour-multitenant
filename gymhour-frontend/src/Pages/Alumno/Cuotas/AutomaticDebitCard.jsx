@@ -8,9 +8,44 @@ import { feeDurationLabel } from '../../../utils/feeDuration';
 // Débito automático de la cuota con Mercado Pago. Ver gymhour-backend/MERCADOPAGO.md.
 const formatDate = value => value ? new Date(value).toLocaleDateString('es-AR', { timeZone: 'UTC' }) : '';
 
+// El socio autoriza el débito en otra ventana. Mercado Pago solo vuelve a Gymhour (back_url) si todo sale bien: si
+// falla el cobro de validación que hace al suscribirse, termina en una pantalla de error aunque la suscripción quede
+// autorizada. Con otra ventana, la pantalla de Cuotas sigue abierta, ve la autorización por su cuenta y la cierra.
+const MP_WINDOW_NAME = 'gymhour-mercadopago';
+const MP_WINDOW_FEATURES = 'popup,width=520,height=760';
+
+// Se llama en el mismo clic: si se abre después de esperar al backend, el navegador la bloquea. Sin url queda en
+// blanco hasta tener el link. Devuelve null si el navegador no deja abrir ventanas.
+const openMercadoPagoWindow = (url = '') => {
+  let popup = null;
+  try {
+    popup = window.open(url, MP_WINDOW_NAME, MP_WINDOW_FEATURES);
+  } catch (error) {
+    return null;
+  }
+  if (popup && !url) {
+    try {
+      popup.document.title = 'Mercado Pago';
+      popup.document.body.textContent = 'Abriendo Mercado Pago…';
+    } catch (error) {
+      // Es la ventana de un intento anterior, que ya está en Mercado Pago.
+    }
+  }
+  return popup || null;
+};
+
+const closeWindow = popup => {
+  try { popup?.close(); } catch (error) { /* ya estaba cerrada */ }
+};
+
 // `preview`: primer cobro y monto calculados por el backend antes de adherirse (`debitoPropuesto`).
 // `separateFees`: las cuotas impagas que el débito no cubre, con su total a pagar y su vencimiento.
-export default function AutomaticDebitCard({ debit, plan, preview, separateFees = [], defaultEmail, formatCurrency, onChange }) {
+// `onAuthorizationOpened(ventana)`: se abrió Mercado Pago en otra ventana; `awaitingAuthorization`: la pantalla
+// está esperando que el socio autorice ahí.
+export default function AutomaticDebitCard({
+  debit, plan, preview, separateFees = [], awaitingAuthorization = false, onAuthorizationOpened,
+  defaultEmail, formatCurrency, onChange,
+}) {
   const [email, setEmail] = useState(defaultEmail || '');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(null);
@@ -42,10 +77,30 @@ export default function AutomaticDebitCard({ debit, plan, preview, separateFees 
     } finally { setBusy(false); setConfirm(null); }
   };
 
+  // Si el navegador no deja abrir otra ventana, se va a Mercado Pago en esta misma (como antes).
   const adhere = async event => {
     event.preventDefault();
+    const popup = openMercadoPagoWindow();
     const result = await run(() => apiService.adhereAutomaticDebit(email));
-    if (result?.initPoint) window.location.assign(result.initPoint);
+    if (!result?.initPoint) {
+      closeWindow(popup);
+      return;
+    }
+    if (!popup || popup.closed) {
+      window.location.assign(result.initPoint);
+      return;
+    }
+    popup.location.href = result.initPoint;
+    onAuthorizationOpened?.(popup);
+  };
+
+  const authorize = () => {
+    const popup = openMercadoPagoWindow(debit.initPoint);
+    if (!popup) {
+      window.location.assign(debit.initPoint);
+      return;
+    }
+    onAuthorizationOpened?.(popup);
   };
 
   const cancel = reason => run(() => apiService.cancelMyAutomaticDebit(reason), 'Diste de baja el débito automático.');
@@ -87,9 +142,15 @@ export default function AutomaticDebitCard({ debit, plan, preview, separateFees 
 
       {status === 'PENDIENTE' && (
         <div className="cuotas-debito-body">
-          <p>Falta que autorices el débito en Mercado Pago. Hasta entonces no se cobra nada.</p>
+          {awaitingAuthorization
+            ? <p>Autorizá el débito en la ventana de Mercado Pago. Cuando lo autorices, la cerramos y te confirmamos acá que quedó activo.</p>
+            : <p>Falta que autorices el débito en Mercado Pago. Hasta entonces no se cobra nada.</p>}
           <div className="cuotas-debito-actions">
-            {debit.initPoint && <a className="cuotas-pay-btn" href={debit.initPoint}>Autorizar en Mercado Pago</a>}
+            {debit.initPoint && (
+              <button type="button" className="cuotas-pay-btn" onClick={authorize}>
+                {awaitingAuthorization ? 'Volver a abrir Mercado Pago' : 'Autorizar en Mercado Pago'}
+              </button>
+            )}
             <button type="button" className="cuotas-secondary-btn" disabled={busy} onClick={() => run(() => apiService.verifyMyAutomaticDebit())}>
               <RefreshCw size={14} /> Ya lo autoricé, verificar
             </button>

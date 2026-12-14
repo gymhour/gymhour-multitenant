@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { systemPrisma } from '../models/Prisma.js';
 import {
   adhereDebit, cancelAllDebits, cancelDebit, cancelDebitForUser, debitPreviewForUser, debitStateForUser, listDebits,
-  verifyDebit as verifyDebitCharges, verifyMyDebit,
+  syncPendingDebit, verifyDebit as verifyDebitCharges, verifyMyDebit,
 } from '../services/automaticDebit.service.js';
 import {
   MercadoPagoError, frontendUrl, unsignedWebhooksAllowed, verifyWebhookSignature,
@@ -139,6 +139,11 @@ export async function adminCancelDebit(req: Request, res: Response): Promise<voi
 
 export async function myState(req: Request, res: Response): Promise<void> {
   try {
+    // Si el débito todavía no está autorizado, primero se consulta a Mercado Pago. Si falla, se responde con lo que
+    // haya en la base: el aviso de Mercado Pago o la próxima consulta lo actualizan.
+    await syncPendingDebit(tenantIdOf(req), req.user!.id).catch(error => {
+      console.error('[mercadopago] no se pudo consultar el débito sin autorizar', (error as Error).message);
+    });
     const [state, debito] = await Promise.all([
       memberPaymentState(tenantIdOf(req), req.user!.id),
       debitStateForUser(tenantIdOf(req), req.user!.id),
