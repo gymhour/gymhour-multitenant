@@ -567,6 +567,25 @@ export async function debitStateForUser(tenantId: number, userId: number) {
   };
 }
 
+// Lo que el socio ve antes de adherirse: la fecha y el monto del primer cobro, con la misma lógica de la
+// adhesión, y las cuotas impagas que quedan afuera del débito, que son las de períodos que empiezan antes
+// del primer cobro y se pagan aparte. Sin un plan que admita débito o sin ciclo de cuotas, null.
+export async function debitPreviewForUser(tenantId: number, userId: number) {
+  const user = await systemPrisma.user.findFirst({
+    where: { tenantId, ID_Usuario: userId, role: 'STUDENT', estado: true }, include: { plan: true },
+  });
+  if (!user?.plan || !user.cobroAutomaticoActivo || !user.proximoInicioCuota) return null;
+  if (!(Number(user.plan.precio) > 0) || !debitFrequency(user.plan.duracion)) return null;
+  const today = feeToday(await tenantTimezone(tenantId));
+  const startDate = await firstDebitDate(tenantId, { ...user, plan: user.plan }, today);
+  const amount = await debitTargetAmount(tenantId, userId, startDate, Number(user.plan.precio));
+  const separate = await systemPrisma.cuota.findMany({
+    where: { tenantId, ID_Usuario: userId, pagada: false, fechaInicio: { lt: startDate } },
+    orderBy: { fechaInicio: 'asc' }, select: { ID_Cuota: true },
+  });
+  return { primerCobro: startDate, monto: amount, cuotasAparte: separate.map(cuota => cuota.ID_Cuota) };
+}
+
 // El socio verifica su débito: estado de la autorización y cobros que todavía no figuren en Gymhour.
 export async function verifyMyDebit(tenantId: number, userId: number) {
   const debit = await systemPrisma.debitoAutomatico.findUnique({ where: { activeKey: activeKeyFor(tenantId, userId) } });

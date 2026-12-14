@@ -191,6 +191,10 @@ Los avisos se procesan aunque el gimnasio haya bajado de plan o esté bloqueado:
 
 **Primer cobro:** el primer período futuro sin pagar (`firstDebitDate`). Así nunca se superpone con una cuota pagada ni con la del período actual, que se paga aparte.
 
+**Lo que ve el socio** (agregado el 14 de diciembre de 2026). La cuota impaga de antes del primer cobro no la cubre el débito, y Mercado Pago muestra ese tiempo como "días gratis". Para que el socio no crea que ya está pagada:
+- **Antes de adherirse:** `GET /pagos/mi-estado` trae `debitoPropuesto` (`debitPreviewForUser`), con la fecha y el monto del primer cobro y las cuotas impagas anteriores (`cuotasAparte`). La tarjeta muestra "El primer cobro es el …" y, si hay cuotas aparte, "Tu cuota actual ($…, vence el …) se paga aparte. El débito empieza el …".
+- **Al volver de Mercado Pago** (`?debito=`): si queda una cuota impaga que el débito no cubre, aparece un aviso con **Pagar ahora**, que abre el checkout de esa cuota.
+
 **Frecuencia:** `MONTHS:n` se cobra cada n meses; `WEEKS:n`, cada 7·n días.
 
 Se crea la suscripción (`POST /preapproval`, `status: pending`) con el token del gimnasio, y el socio la autoriza en su `init_point`. Al volver (`?debito=<ref>`) o con el aviso de Mercado Pago, queda `ACTIVO`. Si nadie la autoriza en 48 horas, el cron la cancela.
@@ -396,7 +400,7 @@ Migraciones: `20261119000100_late_fee`, `20261119000200_mercadopago_payments` y 
 | `GET /pagos/avisos` · `POST /pagos/avisos/:id/revisado` | Admin | Avisos |
 | `GET /pagos/debitos` · `POST /pagos/debitos/:id/cancelar` | Admin | Débitos de los socios |
 | `POST /pagos/debitos/:id/verificar` | Admin | Actualiza el débito y registra los cobros que falten |
-| `GET /pagos/mi-estado` | Socio | Si puede pagar online, su pago en curso y su débito |
+| `GET /pagos/mi-estado` | Socio | Si puede pagar online, su pago en curso, su débito y, si todavía no se adhirió, el primer cobro y las cuotas que se pagan aparte (`debitoPropuesto`) |
 | `POST /pagos/cuotas/:id/checkout` | Socio, Pro | Iniciar o retomar el pago de una cuota |
 | `POST /pagos/intentos/:ref/verificar` | Socio (lo suyo) o admin | Verificar un pago |
 | `POST /pagos/debito` · `/debito/verificar` · `/debito/cancelar` | Socio | Adherirse, verificar (autorización y cobros que falten) y darse de baja |

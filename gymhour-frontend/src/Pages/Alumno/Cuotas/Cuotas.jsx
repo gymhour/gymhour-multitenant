@@ -32,6 +32,8 @@ const Cuotas = () => {
   const [payState, setPayState] = useState({ disponible: false, intentoActivo: null, debito: null });
   const [busyCuota, setBusyCuota] = useState(null);
   const [verifying, setVerifying] = useState(false);
+  // El socio acaba de volver de adherirse al débito en Mercado Pago (?debito=).
+  const [debitReturned, setDebitReturned] = useState(false);
 
   const settings = tenant?.settings || {};
   const accountHolder = settings.paymentAccountHolder || CLIENT_SETUP.payment.accountHolder;
@@ -137,6 +139,7 @@ const Cuotas = () => {
           const [kind, text] = PAYMENT_RESULT[result.status] || ['info', 'Estamos revisando tu pago.'];
           toast[kind](result.status === 'APROBADO' && result.mpPaymentId ? `${text}. Op. N° ${result.mpPaymentId}` : text);
         } else {
+          setDebitReturned(true);
           const result = await apiService.verifyMyAutomaticDebit();
           if (result?.status === 'ACTIVO') toast.success('Tu débito automático quedó activo.');
           else if (result?.status === 'PENDIENTE') toast.info('Todavía no vemos la autorización en Mercado Pago. Probá verificar en unos minutos.');
@@ -181,13 +184,30 @@ const Cuotas = () => {
   const active = payState.intentoActivo;
   const canPayOnline = onlinePayments && payState.disponible;
   const plan = cuotas.find(c => c.User?.plan)?.User?.plan || null;
+  // Lo que se paga hoy por una cuota: el importe más el recargo por atraso del día.
+  const feeTotal = c => c.importe + (c.recargoSugerido?.monto || 0);
+
+  // Antes de adherirse: las cuotas impagas que el débito no va a cubrir (se pagan aparte).
+  const separateFees = (payState.debitoPropuesto?.cuotasAparte || [])
+    .map(id => cuotas.find(c => c.ID_Cuota === id))
+    .filter(Boolean)
+    .map(c => ({ total: feeTotal(c), vence: c.vence }));
+
+  // Al volver de adherirse: si quedó una cuota impaga que el débito no cubre, se avisa con "Pagar ahora".
+  const debit = payState.debito;
+  const debitCovering = Boolean(debit && ['PENDIENTE', 'ACTIVO', 'CON_RECHAZO', 'PAUSADO'].includes(debit.status));
+  const uncovered = cuotas
+    .filter(c => !c.pagada && !c.cubiertaPorDebito)
+    .sort((a, b) => new Date(a.fechaInicio || a.vence) - new Date(b.fechaInicio || b.vence));
+  const showDebitReturnNotice = debitReturned && debitCovering && uncovered.length > 0;
+  const debitStart = debit?.nextChargeDate || debit?.startDate;
 
   const paymentAction = (c) => {
     if (c.pagada) return null;
     if (c.cubiertaPorDebito) return <span className="cuotas-debito-chip">Se cobra con débito automático</span>;
     if (c.pagoEnLinea?.status === 'PENDIENTE') return <span className="cuotas-debito-chip">Pago en revisión</span>;
     if (!canPayOnline) return null;
-    const total = c.importe + (c.recargoSugerido?.monto || 0);
+    const total = feeTotal(c);
     if (active && active.cuotaId !== c.ID_Cuota) return <span className="cuotas-debito-chip">Tenés otro pago en curso</span>;
     return (
       <button type="button" className="cuotas-pay-btn" disabled={busyCuota !== null} onClick={() => startPayment(c)}>
@@ -219,10 +239,29 @@ const Cuotas = () => {
           </div>
         )}
 
+        {showDebitReturnNotice && (
+          <div className="cuotas-pago-en-curso" role="status">
+            <span>
+              {uncovered.length === 1
+                ? `Tu débito automático empieza el ${formatDate(debitStart)}. La cuota actual (${formatCurrency(feeTotal(uncovered[0]))}, vence el ${formatDate(uncovered[0].vence)}) no la cubre: pagala aparte.`
+                : `Tu débito automático empieza el ${formatDate(debitStart)}. Tenés ${uncovered.length} cuotas impagas (${formatCurrency(uncovered.reduce((sum, c) => sum + feeTotal(c), 0))}) que no cubre: pagalas aparte.`}
+            </span>
+            {canPayOnline && (!active || active.cuotaId === uncovered[0].ID_Cuota) && (
+              <div className="cuotas-debito-actions">
+                <button type="button" className="cuotas-pay-btn" disabled={busyCuota !== null} onClick={() => startPayment(uncovered[0])}>
+                  {busyCuota === uncovered[0].ID_Cuota ? 'Abriendo Mercado Pago…' : 'Pagar ahora'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {(canPayOnline || (payState.debito && payState.debito.status !== 'CANCELADO')) && (
           <AutomaticDebitCard
             debit={payState.debito}
             plan={plan}
+            preview={payState.debitoPropuesto}
+            separateFees={separateFees}
             defaultEmail={user?.email}
             formatCurrency={formatCurrency}
             onChange={refreshAll}

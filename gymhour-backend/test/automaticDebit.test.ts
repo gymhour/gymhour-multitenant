@@ -26,8 +26,9 @@ vi.mock('../src/services/feeCycle.service.js', () => feeCycle);
 import { MercadoPagoError } from '../src/services/mercadoPago.service.js';
 import {
   adhereDebit, applyDebitPayment, cancelDebit, debitFrequency, firstDebitDate, onUserPlanChange, reconcileActiveDebits,
-  reconcileDebitCharges, syncDebit, syncDebitAmounts, syncDebitsWithPlan, verifyDebit,
+  reconcileDebitCharges, syncDebit, syncDebitAmounts, syncDebitsWithPlan, verifyDebit, debitPreviewForUser,
 } from '../src/services/automaticDebit.service.js';
+import { feeToday } from '../src/services/feeDates.service.js';
 
 const DAY = 86_400_000;
 const account = { tenantId: 7, mpUserId: '99', status: 'CONNECTED' } as any;
@@ -85,6 +86,32 @@ describe('frecuencia y primer cobro', () => {
   it('si el cursor quedó atrás, el primer cobro es el próximo período después de hoy', async () => {
     const start = await firstDebitDate(7, { ID_Usuario: 1, proximoInicioCuota: utcDay(-40), diaAnclaCobro: null, plan }, utcDay(0));
     expect(start.getTime()).toBeGreaterThan(utcDay(0).getTime());
+  });
+});
+
+describe('vista previa antes de adherirse', () => {
+  // Días relativos al día del gimnasio, así el test no depende de la hora en que corre.
+  const localDay = (offsetDays: number) => new Date(feeToday('America/Argentina/Cordoba').getTime() + offsetDays * DAY);
+
+  it('con la cuota actual impaga, el débito empieza en el próximo período y esa cuota se paga aparte', async () => {
+    db.user.rows[0].proximoInicioCuota = localDay(30);
+    await db.cuota.create({ data: { ID_Cuota: 40, tenantId: 7, ID_Usuario: 1, importe: 25000, fechaInicio: localDay(0), pagada: false } });
+    expect(await debitPreviewForUser(7, 1)).toEqual({ primerCobro: localDay(30), monto: 25000, cuotasAparte: [40] });
+  });
+
+  it('si la próxima cuota ya está generada, el primer cobro es esa cuota, con su importe', async () => {
+    db.user.rows[0].proximoInicioCuota = localDay(32);
+    await db.cuota.create({ data: { ID_Cuota: 41, tenantId: 7, ID_Usuario: 1, importe: 25000, fechaInicio: localDay(-28), pagada: false } });
+    await db.cuota.create({ data: { ID_Cuota: 42, tenantId: 7, ID_Usuario: 1, importe: 27000, fechaInicio: localDay(2), pagada: false } });
+    expect(await debitPreviewForUser(7, 1)).toEqual({ primerCobro: localDay(2), monto: 27000, cuotasAparte: [41] });
+  });
+
+  it('sin ciclo de cuotas o con un plan sin costo no hay vista previa', async () => {
+    db.user.rows[0].cobroAutomaticoActivo = false;
+    expect(await debitPreviewForUser(7, 1)).toBeNull();
+    db.user.rows[0].cobroAutomaticoActivo = true;
+    db.user.rows[0].plan = { ...plan, precio: 0 };
+    expect(await debitPreviewForUser(7, 1)).toBeNull();
   });
 });
 

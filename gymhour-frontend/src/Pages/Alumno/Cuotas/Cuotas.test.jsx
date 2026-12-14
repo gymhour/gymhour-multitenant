@@ -108,6 +108,37 @@ it('muestra los días de la cuota igual que el admin, sin correrlos por la zona 
   expect(screen.getByText('23/11/2026')).toBeTruthy();
 });
 
+it('antes de adherirse muestra el primer cobro y la cuota actual que se paga aparte', async () => {
+  apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debito: null,
+    debitoPropuesto: { primerCobro: '2026-12-18T00:00:00.000Z', monto: 25000, cuotasAparte: [10] } });
+  renderCuotas();
+  expect(await screen.findByText(/El primer cobro es el 18\/12\/2026\./)).toBeTruthy();
+  expect(screen.getByText(/Tu cuota actual \(\$\s?26\.500,00, vence el 18\/11\/2026\) se paga aparte\. El débito empieza el 18\/12\/2026\./)).toBeTruthy();
+});
+
+it('al volver de adherirse avisa la cuota que el débito no cubre y permite pagarla', async () => {
+  apiService.getCuotasUsuario.mockResolvedValue([cuota(), cuota({ ID_Cuota: 11, vencida: false, recargoSugerido: null, cubiertaPorDebito: true })]);
+  apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debitoPropuesto: null, debito: {
+    id: 'deb_1', status: 'ACTIVO', amount: 25000, startDate: '2026-12-18T00:00:00.000Z', nextChargeDate: null,
+    initPoint: 'https://www.mercadopago.com.ar/subscriptions/x',
+  } });
+  apiService.verifyMyAutomaticDebit.mockResolvedValue({ status: 'ACTIVO' });
+  apiService.startCuotaCheckout.mockResolvedValue({ initPoint: 'https://www.mercadopago.com.ar/checkout/x' });
+  renderCuotas('/alumno/cuotas?debito=deb-ref');
+  expect(await screen.findByText(/Tu débito automático empieza el 18\/12\/2026\. La cuota actual \(\$\s?26\.500,00, vence el 18\/11\/2026\) no la cubre: pagala aparte\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Pagar ahora' }));
+  await waitFor(() => expect(apiService.startCuotaCheckout).toHaveBeenCalledWith(10));
+});
+
+it('sin volver de Mercado Pago no muestra el aviso de la cuota que el débito no cubre', async () => {
+  apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debitoPropuesto: null, debito: {
+    id: 'deb_1', status: 'ACTIVO', amount: 25000, startDate: '2026-12-18T00:00:00.000Z', nextChargeDate: null,
+  } });
+  renderCuotas();
+  expect(await screen.findByText(/Activo\./)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Pagar ahora' })).toBeNull();
+});
+
 it('sin Mercado Pago conectado, solo muestra los datos para transferir', async () => {
   apiService.getMyPaymentState.mockResolvedValue({ disponible: false, intentoActivo: null, debito: null });
   renderCuotas();

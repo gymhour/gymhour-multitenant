@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { systemPrisma } from '../models/Prisma.js';
 import {
-  adhereDebit, cancelAllDebits, cancelDebit, cancelDebitForUser, debitStateForUser, listDebits,
+  adhereDebit, cancelAllDebits, cancelDebit, cancelDebitForUser, debitPreviewForUser, debitStateForUser, listDebits,
   verifyDebit as verifyDebitCharges, verifyMyDebit,
 } from '../services/automaticDebit.service.js';
 import {
@@ -13,7 +13,7 @@ import {
 } from '../services/mercadoPagoAccount.service.js';
 import { normalizeTopic, processMercadoPagoNotification, processQueuedNotifications } from '../services/mercadoPagoWebhook.service.js';
 import {
-  MemberPaymentError, listAlerts, markAlertReviewed, memberPaymentState, startCheckout, verifyAttempt,
+  DEBIT_COVERING_STATUSES, MemberPaymentError, listAlerts, markAlertReviewed, memberPaymentState, startCheckout, verifyAttempt,
 } from '../services/memberPayments.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
 
@@ -143,7 +143,16 @@ export async function myState(req: Request, res: Response): Promise<void> {
       memberPaymentState(tenantIdOf(req), req.user!.id),
       debitStateForUser(tenantIdOf(req), req.user!.id),
     ]);
-    res.json({ ...state, debito });
+    // Antes de adherirse: fecha y monto del primer cobro, y las cuotas que se pagan aparte. Si falla, la
+    // pantalla sigue con el texto general: no puede impedir que el socio vea sus pagos.
+    const canAdhere = state.disponible && !(debito && DEBIT_COVERING_STATUSES.includes(debito.status));
+    const debitoPropuesto = canAdhere
+      ? await debitPreviewForUser(tenantIdOf(req), req.user!.id).catch(error => {
+        console.error('[mercadopago] no se pudo calcular el primer cobro del débito', (error as Error).message);
+        return null;
+      })
+      : null;
+    res.json({ ...state, debito, debitoPropuesto });
   } catch (error) { respondPaymentError(res, error, 'cargar el estado de tus pagos'); }
 }
 

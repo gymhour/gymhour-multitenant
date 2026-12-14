@@ -8,11 +8,26 @@ import { feeDurationLabel } from '../../../utils/feeDuration';
 // Débito automático de la cuota con Mercado Pago. Ver gymhour-backend/MERCADOPAGO.md.
 const formatDate = value => value ? new Date(value).toLocaleDateString('es-AR', { timeZone: 'UTC' }) : '';
 
-export default function AutomaticDebitCard({ debit, plan, defaultEmail, formatCurrency, onChange }) {
+// `preview`: primer cobro y monto calculados por el backend antes de adherirse (`debitoPropuesto`).
+// `separateFees`: las cuotas impagas que el débito no cubre, con su total a pagar y su vencimiento.
+export default function AutomaticDebitCard({ debit, plan, preview, separateFees = [], defaultEmail, formatCurrency, onChange }) {
   const [email, setEmail] = useState(defaultEmail || '');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(null);
   const status = debit && debit.status !== 'CANCELADO' ? debit.status : null;
+
+  // Si queda una cuota impaga de antes del primer cobro, el socio tiene que saber que la paga aparte:
+  // Mercado Pago muestra ese tiempo como "días gratis".
+  const separateNotice = (() => {
+    if (!preview?.primerCobro || !separateFees.length) return null;
+    const start = formatDate(preview.primerCobro);
+    if (separateFees.length === 1) {
+      const [fee] = separateFees;
+      return `Tu cuota actual (${formatCurrency(fee.total)}, vence el ${formatDate(fee.vence)}) se paga aparte. El débito empieza el ${start}.`;
+    }
+    const total = separateFees.reduce((sum, fee) => sum + fee.total, 0);
+    return `Tenés ${separateFees.length} cuotas impagas (${formatCurrency(total)}) que se pagan aparte. El débito empieza el ${start}.`;
+  })();
 
   const run = async (action, success) => {
     setBusy(true);
@@ -56,9 +71,11 @@ export default function AutomaticDebitCard({ debit, plan, defaultEmail, formatCu
       {!status && (plan?.precio > 0 ? (
         <form className="cuotas-debito-body" onSubmit={adhere}>
           <p>
-            Se cobran {formatCurrency(plan.precio)} cada {feeDurationLabel(plan.duracion)}, a partir del próximo período que todavía no pagaste.
-            Podés darte de baja cuando quieras desde acá.
+            Se cobran {formatCurrency(preview?.monto ?? plan.precio)} cada {feeDurationLabel(plan.duracion)}
+            {preview?.primerCobro ? `. El primer cobro es el ${formatDate(preview.primerCobro)}.` : ', a partir del próximo período que todavía no pagaste.'}
+            {' '}Podés darte de baja cuando quieras desde acá.
           </p>
+          {separateNotice && <p className="cuotas-debito-warning">{separateNotice}</p>}
           <label>
             Email de tu cuenta de Mercado Pago
             <input type="email" required value={email} onChange={e => setEmail(e.target.value)} />
