@@ -146,6 +146,13 @@ export async function adhereDebit(input: { tenantId: number; userId: number; pay
     } catch (error) {
       await systemPrisma.debitoAutomatico.delete({ where: { id: debit.id } });
       if (error instanceof MercadoPagoError && error.code === 'MP_BAD_REQUEST') {
+        // El motivo exacto viene en el mensaje de Mercado Pago: monto mínimo, pagador igual al vendedor, cuentas
+        // reales y de prueba mezcladas, otro país, etc. Se registra para diagnosticarlo, sin el email del pagador.
+        console.error('[mercadopago] Mercado Pago rechazó la suscripción del débito', {
+          tenantId, userId, motivo: error.message, monto: amount,
+          frecuencia: `${frequency.frequency} ${frequency.frequencyType}`, primerCobro: feeDateString(startDate),
+          emailIgualAlDeGymhour: payerEmail === String(user.email ?? '').trim().toLowerCase(),
+        });
         throw new MemberPaymentError(400, 'DEBITO_RECHAZADO',
           'Mercado Pago no aceptó el débito. Revisá que el email sea el de tu cuenta de Mercado Pago.');
       }

@@ -125,6 +125,18 @@ describe('adhesión', () => {
     expect(db.debitoAutomatico.rows).toHaveLength(0);
   });
 
+  it('registra en los logs el motivo del rechazo de Mercado Pago, sin el email del pagador', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mp.createPreapproval.mockRejectedValue(new MercadoPagoError(400, 'MP_BAD_REQUEST', 'Cannot pay an amount lower than $ 15.00'));
+    await expect(adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'Pagador@MP.com' })).rejects.toMatchObject({ code: 'DEBITO_RECHAZADO' });
+    expect(log).toHaveBeenCalledWith('[mercadopago] Mercado Pago rechazó la suscripción del débito', expect.objectContaining({
+      tenantId: 7, userId: 1, motivo: 'Cannot pay an amount lower than $ 15.00', monto: 25000,
+      frecuencia: '1 months', emailIgualAlDeGymhour: false,
+    }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('pagador@mp.com');
+    log.mockRestore();
+  });
+
   it('un 429 no se muestra como un email equivocado: es un error transitorio', async () => {
     mp.createPreapproval.mockRejectedValue(new MercadoPagoError(503, 'MP_RATE_LIMITED'));
     await expect(adhereDebit({ tenantId: 7, userId: 1, payerEmail: 'a@b.com' })).rejects.toMatchObject({ code: 'MP_RATE_LIMITED' });

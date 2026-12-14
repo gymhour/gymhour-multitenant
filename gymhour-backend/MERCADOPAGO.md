@@ -195,6 +195,10 @@ Los avisos se procesan aunque el gimnasio haya bajado de plan o esté bloqueado:
 
 Se crea la suscripción (`POST /preapproval`, `status: pending`) con el token del gimnasio, y el socio la autoriza en su `init_point`. Al volver (`?debito=<ref>`) o con el aviso de Mercado Pago, queda `ACTIVO`. Si nadie la autoriza en 48 horas, el cron la cancela.
 
+**Si Mercado Pago rechaza la suscripción** (400), el socio ve `DEBITO_RECHAZADO`. El motivo exacto queda en los logs de la API:
+- La línea es `[mercadopago] Mercado Pago rechazó la suscripción del débito`, con el mensaje de Mercado Pago, el monto, la frecuencia, la fecha del primer cobro y si el email coincide con el de Gymhour. No se escribe el email.
+- Mercado Pago documenta estos motivos: monto menor al mínimo, pagador y vendedor con la misma cuenta, cuentas reales y de prueba mezcladas, otro país, o una suscripción previa del mismo pagador.
+
 ### Cada cobro
 
 1. Mercado Pago cobra en la fecha y avisa (`authorized_payment` o `payment`).
