@@ -929,6 +929,9 @@ const verifyPaymentAttempt = ref => paymentsRequest(() => apiClient.post(`/pagos
 const adhereAutomaticDebit = email => paymentsRequest(() => apiClient.post('/pagos/debito', { email }), 'No pudimos crear el débito automático.');
 const verifyMyAutomaticDebit = () => paymentsRequest(() => apiClient.post('/pagos/debito/verificar'), 'No pudimos verificar el débito automático.');
 const cancelMyAutomaticDebit = motivo => paymentsRequest(() => apiClient.post('/pagos/debito/cancelar', { motivo }), 'No pudimos dar de baja el débito automático.');
+// Comprobante de una cuota pagada (socio: las suyas; admin: las del gimnasio). Se envía al email del socio.
+const getFeeReceipt = cuotaId => paymentsRequest(() => apiClient.get(`/cuotas/${cuotaId}/comprobante`), 'No pudimos cargar el comprobante.');
+const sendFeeReceipt = cuotaId => paymentsRequest(() => apiClient.post(`/cuotas/${cuotaId}/comprobante/enviar`), 'No pudimos enviar el comprobante.');
 
 
 // Ejercicios
@@ -1116,6 +1119,8 @@ export default {
     adhereAutomaticDebit,
     verifyMyAutomaticDebit,
     cancelMyAutomaticDebit,
+    getFeeReceipt,
+    sendFeeReceipt,
     // Ejercicios
     getEjercicios,
     getEjercicioById,

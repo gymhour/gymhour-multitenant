@@ -517,6 +517,22 @@ Excel puede convertir una fecha escrita y, si está configurado mes/día, invert
 
 Con un pago de Mercado Pago en curso para la cuota, o si la cuota está cubierta por un débito automático, registrar el pago, editar y eliminar responden `409`. Así no puede haber un cobro doble. Ver la [sección 19](#19-cobros-a-socios-con-mercado-pago).
 
+### Comprobante de pago
+
+Cada cuota pagada, por cualquier medio, tiene un comprobante. En Cuotas, el socio y el admin lo abren con **Ver Comprobante**. Agregado el 14 de diciembre de 2026.
+
+| Acción | Endpoint | Quién |
+|--------|----------|-------|
+| Ver | `GET /cuotas/:id/comprobante` | El socio, sus cuotas. El admin, las de cualquier socio del gimnasio. |
+| Enviar por email | `POST /cuotas/:id/comprobante/enviar` | Los mismos. Hasta 30 envíos cada 15 minutos por IP. |
+
+- Lo arma `services/feeReceipt.service.ts`. Incluye el logo y el color del gimnasio, y el titular y el CUIT/CUIL de los datos de cobro si están cargados. También el socio, el plan y el período, el importe, el recargo y el total, el medio de pago, el número de operación o de referencia y el número de comprobante, que es el ID de la cuota.
+- Si se pagó con Mercado Pago, agrega el medio exacto (por ejemplo, "Visa crédito") y la hora de acreditación del pago que saldó la cuota.
+- Para un socio, la cuota de otro responde `404`. Una cuota impaga responde `409 CUOTA_IMPAGA`.
+- El email va siempre al email registrado del socio, nunca a otra dirección. Las respuestas le llegan al email de contacto del gimnasio (`replyTo`). Si el socio no tiene un email válido, responde `409 SOCIO_SIN_EMAIL`.
+- Dice "No válido como factura": es un comprobante de pago, no una factura.
+- Desde la ventana del comprobante también se puede imprimir o guardar en PDF con el navegador.
+
 ### Recargo por atraso
 
 Cada gimnasio lo configura en Ajustes (`TenantSettings.recargoTipo`, `recargoValor`, `recargoTope`, `recargoDiasGracia`): sin recargo, monto fijo, porcentaje único o porcentaje diario con tope, con días de gracia opcionales.

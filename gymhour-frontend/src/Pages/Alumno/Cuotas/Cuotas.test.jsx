@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import apiService from '../../../services/apiService';
@@ -19,6 +19,7 @@ jest.mock('../../../services/apiService', () => ({
   default: {
     getCuotasUsuario: jest.fn(), getMyPaymentState: jest.fn(), startCuotaCheckout: jest.fn(), verifyPaymentAttempt: jest.fn(),
     adhereAutomaticDebit: jest.fn(), verifyMyAutomaticDebit: jest.fn(), cancelMyAutomaticDebit: jest.fn(),
+    getFeeReceipt: jest.fn(), sendFeeReceipt: jest.fn(),
   },
 }));
 
@@ -107,9 +108,12 @@ describe('autorización del débito en otra ventana', () => {
     expect(await screen.findByText(/Autorizá el débito en la ventana de Mercado Pago/)).toBeTruthy();
 
     // Mercado Pago lo autoriza, aunque su ventana termine en una pantalla de error. Al volver a esta pestaña se ve.
+    // El aviso de foco se repite hasta que React registra el listener, que se agrega después de pintar la pantalla.
     apiService.getMyPaymentState.mockResolvedValue({ disponible: true, intentoActivo: null, debito: { ...pending, status: 'ACTIVO' } });
-    act(() => { window.dispatchEvent(new Event('focus')); });
-    await waitFor(() => expect(popup.close).toHaveBeenCalled());
+    await waitFor(() => {
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect(popup.close).toHaveBeenCalled();
+    });
     expect(toast.success).toHaveBeenCalledWith('Tu débito automático quedó activo.', { toastId: 'debito-activo' });
     expect(await screen.findByText(/Tenés 2 cuotas impagas/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Pagar ahora' }));
@@ -205,6 +209,43 @@ it('sin volver de Mercado Pago no muestra el aviso de la cuota que el débito no
   renderCuotas();
   expect(await screen.findByText(/Activo\./)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Pagar ahora' })).toBeNull();
+});
+
+it('en una cuota pagada muestra el comprobante con el logo del gimnasio y lo envía al email del socio', async () => {
+  apiService.getCuotasUsuario.mockResolvedValue([
+    cuota({ pagada: true, vencida: false, recargoSugerido: null, recargo: 500, formaPago: 'Mercado Pago', fechaPago: '2026-11-18T00:00:00.000Z', referenciaPago: '1325998877' }),
+    cuota({ ID_Cuota: 11, vencida: false, recargoSugerido: null }),
+  ]);
+  apiService.getFeeReceipt.mockResolvedValue({
+    numero: '00000010',
+    gimnasio: { nombre: 'Pedro 2', logoUrl: 'https://res.cloudinary.com/gymhour/logo.png', color: '#1A73E8', titular: 'Pedro Gómez', cuit: '20-12345678-9' },
+    socio: { nombre: 'Valen Casesi', email: 'socio@gym.test', dni: '40111222' },
+    concepto: 'Cuota · Mensual', periodo: { desde: '2026-11-18T00:00:00.000Z', hasta: '2026-12-17T00:00:00.000Z', mes: '2026-11' },
+    importe: 25000, recargo: 500, total: 25500, moneda: 'ARS',
+    pago: { fecha: '2026-11-18T00:00:00.000Z', aprobadoEn: '2026-11-18T13:32:00.000Z', medio: 'Mercado Pago', detalleMedio: 'Visa crédito', referencia: '1325998877', mercadoPago: true },
+    zonaHoraria: 'America/Argentina/Cordoba',
+  });
+  apiService.sendFeeReceipt.mockResolvedValue({ enviadoA: 'socio@gym.test' });
+  renderCuotas();
+
+  // Solo la cuota pagada tiene comprobante.
+  const buttons = await screen.findAllByRole('button', { name: /Ver Comprobante/ });
+  expect(buttons).toHaveLength(1);
+  fireEvent.click(buttons[0]);
+  const dialog = await screen.findByRole('dialog', { name: 'Comprobante de pago' });
+  expect(apiService.getFeeReceipt).toHaveBeenCalledWith(10);
+  expect(await within(dialog).findByAltText('Logo de Pedro 2')).toHaveProperty('src', 'https://res.cloudinary.com/gymhour/logo.png');
+  expect(within(dialog).getByText('Pagado el 18/11/2026 a las 10:32 hs')).toBeTruthy();
+  expect(within(dialog).getAllByText(/25\.500,00/).length).toBeGreaterThan(0);
+  expect(within(dialog).getByText('Mercado Pago · Visa crédito')).toBeTruthy();
+  expect(within(dialog).getByText('1325998877')).toBeTruthy();
+  expect(within(dialog).getByText(/No válido como factura/)).toBeTruthy();
+
+  fireEvent.click(within(dialog).getByRole('button', { name: /Enviar por email/ }));
+  await waitFor(() => expect(apiService.sendFeeReceipt).toHaveBeenCalledWith(10));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Enviamos el comprobante a socio@gym.test.'));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }));
+  expect(screen.queryByRole('dialog', { name: 'Comprobante de pago' })).toBeNull();
 });
 
 it('sin Mercado Pago conectado, solo muestra los datos para transferir', async () => {

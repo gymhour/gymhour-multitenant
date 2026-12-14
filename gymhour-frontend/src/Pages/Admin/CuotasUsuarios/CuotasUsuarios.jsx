@@ -3,12 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import ReactDatePicker from 'react-datepicker';
 import { es } from 'date-fns/locale';
-import { CalendarDays, ChevronDown, CircleHelp, Search } from 'lucide-react';
+import { CalendarDays, ChevronDown, CircleHelp, Receipt, Search } from 'lucide-react';
 import 'react-datepicker/dist/react-datepicker.css';
 import SidebarMenu from '../../../Components/SidebarMenu/SidebarMenu';
 import apiClient from '../../../axiosConfig';
 import apiService from '../../../services/apiService';
 import ConfirmationPopup from '../../../Components/utils/ConfirmationPopUp/ConfirmationPopUp';
+import FeeReceipt from '../../../Components/FeeReceipt/FeeReceipt';
 import { useAuth } from '../../../context/AuthContext';
 import { feeDurationLabel, parseFeeDuration } from '../../../utils/feeDuration';
 import '../../../App.css';
@@ -73,6 +74,9 @@ export default function CuotasUsuarios({ fromAdmin }) {
   const [debits, setDebits] = useState([]);
   const [cancelDebitFee, setCancelDebitFee] = useState(null);
   const [cancelDebitSaving, setCancelDebitSaving] = useState(false);
+  // Cuota pagada cuyo comprobante está abierto.
+  const [receiptFeeId, setReceiptFeeId] = useState(null);
+  const closeReceipt = useCallback(() => setReceiptFeeId(null), []);
 
   useEffect(() => {
     if (!onlinePayments) return;
@@ -278,7 +282,7 @@ export default function CuotasUsuarios({ fromAdmin }) {
           <button type="button" onClick={() => reviewAlert(alert)}>Marcar como revisado</button>
         </li>)}</ul>
       </section>}
-      {loading ? <p>Cargando cuotas…</p> : rows.length === 0 ? <p>No hay cuotas para mostrar.</p> : <div className="table-responsive"><table className="cuotas-table"><thead><tr><th>Socio</th><th>Período cubierto</th><th>Vencimiento del pago</th><th>Plan</th><th>Importe</th><th>Estado</th><th>Pago</th><th>Acción</th></tr></thead><tbody>{rows.map(fee => <tr key={fee.ID_Cuota}>
+      {loading ? <p>Cargando cuotas…</p> : rows.length === 0 ? <p>No hay cuotas para mostrar.</p> : <div className="table-responsive"><table className="cuotas-table"><thead><tr><th>Socio</th><th>Período cubierto</th><th>Vencimiento del pago</th><th>Plan</th><th>Importe</th><th>Estado</th><th>Pago</th><th>Comprobante</th><th>Acción</th></tr></thead><tbody>{rows.map(fee => <tr key={fee.ID_Cuota}>
         <td data-label="Socio">{fee.User ? `${fee.User.nombre} ${fee.User.apellido}` : '—'}</td>
         <td data-label="Período">{fee.fechaInicio && fee.fechaFin ? `${formatDate(fee.fechaInicio)} – ${formatDate(fee.fechaFin)}` : fee.mes}</td>
         <td data-label="Vencimiento del pago">{formatDate(fee.vence)}</td>
@@ -291,6 +295,9 @@ export default function CuotasUsuarios({ fromAdmin }) {
           {!fee.pagada && ONLINE_IN_PROGRESS.includes(fee.pagoEnLinea?.status) && <span className="fee-cycle-chip">{fee.pagoEnLinea.status === 'PENDIENTE' ? 'Pago en revisión (Mercado Pago)' : `Pago en curso (Mercado Pago)${fee.pagoEnLinea.expiresAt ? `, vence ${new Date(fee.pagoEnLinea.expiresAt).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}` : ''}`}</span>}
           {!fee.pagada && fee.cubiertaPorDebito && <span className="fee-cycle-chip">Débito automático</span>}
         </td>
+        <td data-label="Comprobante">{fee.pagada
+          ? <button type="button" className="accion-button" onClick={() => setReceiptFeeId(fee.ID_Cuota)} aria-label={`Ver comprobante de ${fee.User?.nombre || 'socio'} ${fee.User?.apellido || ''}`.trim()}><Receipt size={14} aria-hidden="true" /> Ver Comprobante</button>
+          : '—'}</td>
         <td data-label="Acción"><div className="fee-cycle-row-actions">
           {!fee.pagada && !fee.cubiertaPorDebito && <button type="button" className="accion-button pay" disabled={ONLINE_IN_PROGRESS.includes(fee.pagoEnLinea?.status)} title={ONLINE_IN_PROGRESS.includes(fee.pagoEnLinea?.status) ? 'El socio está pagando esta cuota con Mercado Pago' : undefined} onClick={() => openPayment(fee)}>Registrar pago</button>}
           {!fee.pagada && fee.cubiertaPorDebito && <button type="button" className="accion-button pay" onClick={() => setCancelDebitFee(fee)}>Cancelar débito y registrar pago</button>}
@@ -331,6 +338,7 @@ export default function CuotasUsuarios({ fromAdmin }) {
       onClose={() => setCancelDebitFee(null)}
       onConfirm={cancelDebitAndPay}
     />
+    {receiptFeeId && <FeeReceipt cuotaId={receiptFeeId} onClose={closeReceipt} />}
     <ConfirmationPopup
       isOpen={Boolean(deleting)}
       message={`¿Eliminar la cuota de ${deleting?.User?.nombre || 'este socio'} ${deleting?.User?.apellido || ''} por ${money(deleting?.importe)}? Esta acción no se puede deshacer.`}

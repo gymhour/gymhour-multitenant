@@ -146,6 +146,7 @@ export function fakePrisma() {
     tenantSettings: fakeModel({ unique: ['tenantId'] }),
     user: fakeModel({ idField: 'ID_Usuario' }),
     cuota: fakeModel({ idField: 'ID_Cuota' }),
+    plan: fakeModel({ idField: 'ID_Plan' }),
     cuotaPago: fakeModel({ unique: ['externalReference', 'lockKey', 'mpPaymentId'] }),
     debitoAutomatico: fakeModel({ unique: ['externalReference', 'activeKey', 'preapprovalId'] }),
     mercadoPagoAccount: fakeModel({ unique: ['tenantId'] }),

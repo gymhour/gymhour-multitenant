@@ -10,13 +10,15 @@ const transporter = nodemailer.createTransport({
   }
 });
 
-export async function sendEmail(to: string, subject: string, html: string): Promise<void> {
+// `replyTo`: a quién le llega la respuesta, por ejemplo el email de contacto del gimnasio.
+export async function sendEmail(to: string, subject: string, html: string, options: { replyTo?: string } = {}): Promise<void> {
   const info = await transporter.sendMail(
     {
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
       to,
       subject,
       html,
+      ...(options.replyTo ? { replyTo: options.replyTo } : {}),
     });
   // Visibilidad en runtime logs: a quién se envió y si el servidor lo aceptó/rechazó.
   console.log('[email] enviado', {
@@ -614,7 +616,7 @@ export async function sendPlatformAlertEmail(email: string, data: { subject: str
  * - escapeHtml: evita inyección de caracteres en el template
  * - generateShortCode: genera un código legible basado en email (no criptográfico)
  */
-function escapeHtml(str: string): string {
+export function escapeHtml(str: string): string {
   return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

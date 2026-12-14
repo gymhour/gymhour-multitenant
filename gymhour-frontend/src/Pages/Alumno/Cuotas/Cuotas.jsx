@@ -3,12 +3,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import SidebarMenu from '../../../Components/SidebarMenu/SidebarMenu';
 import './Cuotas.css';
-import { Copy, RefreshCw } from 'lucide-react';
+import { Copy, Receipt, RefreshCw } from 'lucide-react';
 import { toast } from 'react-toastify';
 import apiService from '../../../services/apiService';
 import CLIENT_SETUP from '../../../setup';
 import { useAuth } from '../../../context/AuthContext';
 import AutomaticDebitCard from './AutomaticDebitCard';
+import FeeReceipt from '../../../Components/FeeReceipt/FeeReceipt';
 
 // Resultado de un pago al volver de Mercado Pago (ver gymhour-backend/MERCADOPAGO.md).
 const PAYMENT_RESULT = {
@@ -56,6 +57,9 @@ const Cuotas = () => {
   const [awaitingDebit, setAwaitingDebit] = useState(false);
   const lastDebitStatus = useRef(null);
   const polling = useRef(false);
+  // Cuota pagada cuyo comprobante está abierto.
+  const [receiptCuotaId, setReceiptCuotaId] = useState(null);
+  const closeReceipt = useCallback(() => setReceiptCuotaId(null), []);
 
   const settings = tenant?.settings || {};
   const accountHolder = settings.paymentAccountHolder || CLIENT_SETUP.payment.accountHolder;
@@ -435,6 +439,7 @@ const Cuotas = () => {
                   <th>Estado</th>
                   <th>Forma de Pago</th>
                   <th>Fecha Pago</th>
+                  <th>Comprobante</th>
                   {canPayOnline && <th>Pagar</th>}
                 </tr>
               </thead>
@@ -467,6 +472,13 @@ const Cuotas = () => {
                     <td data-label="Fecha Pago" className="col-fecha">
                       {formatDate(c.fechaPago)}
                     </td>
+                    <td data-label="Comprobante" className="col-comprobante">
+                      {c.pagada ? (
+                        <button type="button" className="cuotas-secondary-btn" onClick={() => setReceiptCuotaId(c.ID_Cuota)}>
+                          <Receipt size={14} /> Ver Comprobante
+                        </button>
+                      ) : '–'}
+                    </td>
                     {canPayOnline && <td data-label="Pagar" className="col-pagar">{paymentAction(c)}</td>}
                   </tr>
                 ))}
@@ -474,6 +486,7 @@ const Cuotas = () => {
             </table>
           </div>
         )}
+        {receiptCuotaId && <FeeReceipt cuotaId={receiptCuotaId} onClose={closeReceipt} />}
       </div>
     </div>
   );
