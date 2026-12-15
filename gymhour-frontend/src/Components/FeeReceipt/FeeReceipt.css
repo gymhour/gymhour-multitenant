@@ -2,13 +2,21 @@
 .fee-receipt-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  /* Por encima de la barra del celular (1003) y del aviso de la prueba (1100). Los avisos (toasts, 9999) quedan
+     arriba, para que se vea "Enviamos el comprobante a…". */
+  z-index: 9000;
   display: flex;
   align-items: flex-start;
   justify-content: center;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 32px 16px;
   background: rgba(15, 23, 42, 0.6);
+}
+
+/* Con el comprobante abierto, la pantalla de atrás no se desplaza. */
+@media screen {
+  body.fee-receipt-open { overflow: hidden; }
 }
 
 .fee-receipt-dialog {
@@ -221,8 +229,20 @@
   text-align: center;
 }
 
-@media (max-width: 480px) {
-  .fee-receipt-overlay { padding: 16px 10px; }
+@media (max-width: 600px) {
+  .fee-receipt-overlay {
+    padding: max(16px, env(safe-area-inset-top)) 10px max(24px, env(safe-area-inset-bottom));
+  }
+  /* En el celular la X queda fija arriba a la derecha, aunque el socio baje hasta el final del comprobante. */
+  .fee-receipt-close {
+    position: fixed;
+    top: max(12px, env(safe-area-inset-top));
+    right: 12px;
+    width: 40px;
+    height: 40px;
+    background: #fff;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  }
   .fee-receipt-section { margin: 16px 18px 0; }
   .fee-receipt-legal { margin: 18px 18px 20px; }
   .fee-receipt-amount { font-size: 30px; }
