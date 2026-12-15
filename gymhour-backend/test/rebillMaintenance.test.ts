@@ -5,11 +5,12 @@ vi.mock('../src/models/Prisma.js', async () => {
   const { sharedFakePrisma } = await import('./helpers/fakePrisma.js');
   return { systemPrisma: sharedFakePrisma, default: sharedFakePrisma };
 });
+// Se simula la red; la elección del pago entre los listados (pickRebillPaymentByMetadata) es la real.
 const rebill = vi.hoisted(() => ({
-  fetchRebillPayment: vi.fn(), fetchRebillSubscription: vi.fn(), findRebillPaymentIdByMetadata: vi.fn(),
+  fetchRebillPayment: vi.fn(), fetchRebillSubscription: vi.fn(), listRebillPaymentsSince: vi.fn(),
   searchRebillPaymentIds: vi.fn(), rebillSubscriptionMatchesOrder: vi.fn(),
 }));
-vi.mock('../src/services/rebill.service.js', () => rebill);
+vi.mock('../src/services/rebill.service.js', async importOriginal => ({ ...(await importOriginal<any>()), ...rebill }));
 const changes = vi.hoisted(() => ({
   applyChange: vi.fn(), confirmPaidPlanChangePayment: vi.fn(), completeDowngradeCancellation: vi.fn(), scheduleDowngrade: vi.fn(),
 }));
@@ -64,7 +65,11 @@ beforeEach(async () => {
   rebill.rebillSubscriptionMatchesOrder.mockReturnValue(true);
   rebill.searchRebillPaymentIds.mockImplementation(async () => Object.values(payments)
     .map(item => ({ id: item.id, subscriptionId: item.subscriptionId })));
-  rebill.findRebillPaymentIdByMetadata.mockResolvedValue(null);
+  // Todos los pagos de la cuenta desde una fecha, sin filtrar por email.
+  rebill.listRebillPaymentsSince.mockImplementation(async (since: Date) => Object.values(payments)
+    .filter(item => item.createdAt >= since)
+    .map(item => ({ id: item.id, status: item.status, subscriptionId: item.subscriptionId, orderId: item.orderId,
+      changeId: item.changeId, createdAt: item.createdAt })));
 });
 
 afterEach(() => { delete process.env.REBILL_SECRET_KEY; });
@@ -266,10 +271,12 @@ describe('transferencias y cambios de plan', () => {
   });
 
   it('acredita una transferencia aprobada que no llegó por aviso, una sola vez', async () => {
-    rebill.findRebillPaymentIdByMetadata.mockImplementation(async (key: string, value: string) => (
-      key === 'gymhourOrderId' && value === 'order_transfer' ? 'pay_transfer' : null));
+    pay('pay_other_order', { subscriptionId: null, orderId: 'order_otra', createdAt: new Date('2026-12-11T08:00:00.000Z') });
     pay('pay_transfer', { subscriptionId: null, orderId: 'order_transfer', createdAt: new Date('2026-12-11T09:00:00.000Z') });
     expect(await runRebillMaintenance(now)).toMatchObject({ transferenciasAcreditadas: 1 });
+    // Una sola búsqueda, desde la orden pendiente más vieja.
+    expect(rebill.listRebillPaymentsSince).toHaveBeenCalledTimes(1);
+    expect(rebill.listRebillPaymentsSince).toHaveBeenCalledWith(new Date(now.getTime() - DAY));
     expect(db.tenantBillingOrder.rows.find((row: any) => row.id === 'order_transfer')).toMatchObject({ status: 'PAID', rebillPaymentId: 'pay_transfer' });
     // Tenía acceso hasta el 10/12: el período nuevo se suma desde el pago.
     expect(tenant().paidUntil).toEqual(new Date('2027-01-11T09:00:00.000Z'));
@@ -279,15 +286,19 @@ describe('transferencias y cambios de plan', () => {
 
   it('una transferencia pagada mientras había acceso vigente se suma al final y no lo acorta', async () => {
     tenant().paidUntil = new Date('2026-12-20T12:00:00.000Z');
-    rebill.findRebillPaymentIdByMetadata.mockImplementation(async (key: string) => (key === 'gymhourOrderId' ? 'pay_transfer' : null));
     pay('pay_transfer', { subscriptionId: null, orderId: 'order_transfer', createdAt: new Date('2026-12-11T09:00:00.000Z') });
     await runRebillMaintenance(now);
     expect(tenant().paidUntil).toEqual(new Date('2027-01-20T12:00:00.000Z'));
   });
 
-  it('no acredita transferencias pendientes, de otro importe o pagadas por alguien que no es admin', async () => {
-    rebill.findRebillPaymentIdByMetadata.mockImplementation(async (key: string) => (key === 'gymhourOrderId' ? 'pay_transfer' : null));
-    for (const overrides of [{ status: 'pending' }, { amount: 100 }, { customerEmail: 'otro@gym.test' }]) {
+  it('acredita la transferencia aunque se haya pagado con un email que no es de ningún admin', async () => {
+    pay('pay_transfer', { subscriptionId: null, orderId: 'order_transfer', customerEmail: 'personal@otro-mail.test',
+      createdAt: new Date('2026-12-11T09:00:00.000Z') });
+    expect(await runRebillMaintenance(now)).toMatchObject({ transferenciasAcreditadas: 1 });
+  });
+
+  it('no acredita transferencias pendientes ni de otro importe', async () => {
+    for (const overrides of [{ status: 'pending' }, { amount: 100 }]) {
       pay('pay_transfer', { subscriptionId: null, orderId: 'order_transfer', ...overrides });
       expect(await runRebillMaintenance(now)).toMatchObject({ transferenciasAcreditadas: 0 });
     }
@@ -296,14 +307,24 @@ describe('transferencias y cambios de plan', () => {
 
   it('aplica un ajuste de plan pagado y reintenta uno confirmado que no se pudo aplicar', async () => {
     await db.tenantPlanChange.create({ data: { id: 'change_paid', tenantId: 7, orderId: 'order_card', amountArs: 30000, status: 'PENDING',
-      fromPlanCode: 'ESSENTIAL_MONTHLY', toPlanCode: 'PRO_MONTHLY', periodEnd: new Date(now.getTime() + 10 * DAY) } });
+      fromPlanCode: 'ESSENTIAL_MONTHLY', toPlanCode: 'PRO_MONTHLY', periodEnd: new Date(now.getTime() + 10 * DAY),
+      createdAt: new Date(now.getTime() - 2 * DAY) } });
     await db.tenantPlanChange.create({ data: { id: 'change_confirmed', tenantId: 7, orderId: 'order_card', amountArs: 30000, status: 'PAYMENT_CONFIRMED',
       fromPlanCode: 'ESSENTIAL_MONTHLY', toPlanCode: 'PRO_MONTHLY', periodEnd: new Date(now.getTime() + 10 * DAY) } });
-    rebill.findRebillPaymentIdByMetadata.mockImplementation(async (key: string, value: string) => (
-      key === 'gymhourPlanChangeId' && value === 'change_paid' ? 'pay_change' : null));
-    pay('pay_change', { subscriptionId: null, changeId: 'change_paid' });
+    pay('pay_change', { subscriptionId: null, changeId: 'change_paid', customerEmail: 'personal@otro-mail.test' });
     expect(await runRebillMaintenance(now)).toMatchObject({ cambiosDePlanAplicados: 2 });
-    expect(changes.confirmPaidPlanChangePayment).toHaveBeenCalledWith('change_paid', 'pay_change', 'admin@gym.test');
+    expect(changes.confirmPaidPlanChangePayment).toHaveBeenCalledWith('change_paid', 'pay_change');
     expect(changes.applyChange).toHaveBeenCalledWith('change_confirmed', 7);
+  });
+
+  it('si Rebill no responde la búsqueda, lo informa y aplica igual los ajustes ya confirmados', async () => {
+    await db.tenantPlanChange.create({ data: { id: 'change_confirmed', tenantId: 7, orderId: 'order_card', amountArs: 30000, status: 'PAYMENT_CONFIRMED',
+      fromPlanCode: 'ESSENTIAL_MONTHLY', toPlanCode: 'PRO_MONTHLY', periodEnd: new Date(now.getTime() + 10 * DAY) } });
+    rebill.listRebillPaymentsSince.mockRejectedValue(new Error('REBILL_LOOKUP_500'));
+    pay('pay_transfer', { subscriptionId: null, orderId: 'order_transfer', createdAt: new Date('2026-12-11T09:00:00.000Z') });
+    const result = await runRebillMaintenance(now);
+    expect(result).toMatchObject({ transferenciasAcreditadas: 0, cambiosDePlanAplicados: 1 });
+    expect(result.errores).toEqual([expect.stringContaining('búsqueda de pagos recientes')]);
+    expect(db.tenantBillingOrder.rows.find((row: any) => row.id === 'order_transfer').status).toBe('PENDING');
   });
 });

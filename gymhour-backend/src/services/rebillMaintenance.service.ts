@@ -3,10 +3,12 @@ import {
   applyChange, completeDowngradeCancellation, confirmPaidPlanChangePayment, scheduleDowngrade,
 } from '../controllers/billingChange.Controller.js';
 import { systemPrisma } from '../models/Prisma.js';
-import { fetchRebillPayment, fetchRebillSubscription, findRebillPaymentIdByMetadata, searchRebillPaymentIds } from './rebill.service.js';
 import {
-  TRANSFER_FAILED_STATUSES, creditTransferOrder, payerIsTenantAdmin, processRenewalPayment, releaseFailedTransfer,
-  transferPaymentBelongsToOrder,
+  fetchRebillPayment, fetchRebillSubscription, listRebillPaymentsSince, pickRebillPaymentByMetadata, searchRebillPaymentIds,
+  type RebillPaymentRecord,
+} from './rebill.service.js';
+import {
+  TRANSFER_FAILED_STATUSES, creditTransferOrder, processRenewalPayment, releaseFailedTransfer, transferPaymentBelongsToOrder,
 } from './rebillPayments.service.js';
 import { recordUnlinkedPayment, resolveUnlinkedSubscription } from './rebillOrphans.service.js';
 import { isTerminalSubscriptionStatus } from './tenantSubscription.service.js';
@@ -26,11 +28,6 @@ const ORPHAN_WINDOW_MS = 60 * DAY_MS;
 
 export const isRebillConfigured = () => Boolean(process.env.REBILL_SECRET_KEY);
 
-async function adminEmails(tenantId: number): Promise<string[]> {
-  const admins = await systemPrisma.user.findMany({ where: { tenantId, role: 'ADMIN' }, select: { email: true } });
-  return [...new Set(admins.map(admin => admin.email.toLowerCase()))];
-}
-
 // --- Suscripciones con tarjeta ---
 
 // Sincroniza el estado de la suscripción y acredita las renovaciones aprobadas que no llegaron por aviso.
@@ -49,7 +46,7 @@ export async function reconcileCardSubscription(order: TenantBillingOrder): Prom
   }
 
   // Rebill no tiene una búsqueda por suscripción en la API que usa Gymhour: se buscan los pagos del
-  // cliente por el email del primer pago y se queda con los de esta suscripción.
+  // cliente por el email con que se pagó la suscripción (el del primer pago) y se queda con los de esta.
   const first = await fetchRebillPayment(order.rebillPaymentId);
   if (!first.customerEmail) return { renewed: 0, statusChanged };
   const candidates = (await searchRebillPaymentIds(first.customerEmail))
@@ -95,15 +92,14 @@ export async function reconcileCardSubscription(order: TenantBillingOrder): Prom
 // --- Transferencias ---
 
 // Una transferencia pendiente cuyo pago Rebill ya aprobó, pero que no se acreditó (el webhook no llegó y el
-// admin cerró la página). Se busca por la referencia de la orden, con el email de cada admin.
-export async function reconcileTransferOrder(order: TenantBillingOrder): Promise<boolean> {
-  for (const email of await adminEmails(order.tenantId)) {
-    const paymentId = await findRebillPaymentIdByMetadata('gymhourOrderId', order.id, email);
-    if (!paymentId) continue;
+// admin cerró la página). Se busca por la referencia de la orden entre los pagos recientes de Rebill.
+export async function reconcileTransferOrder(order: TenantBillingOrder, recent: RebillPaymentRecord[]): Promise<boolean> {
+  const paymentId = pickRebillPaymentByMetadata(recent, 'gymhourOrderId', order.id);
+  if (paymentId) {
     const payment = await fetchRebillPayment(paymentId);
-    if (payment.id !== paymentId || payment.status !== 'approved' || !transferPaymentBelongsToOrder(order, payment)
-      || !(await payerIsTenantAdmin(order.tenantId, payment.customerEmail))) continue;
-    return (await creditTransferOrder(order, payment)).credited;
+    if (payment.id === paymentId && payment.status === 'approved' && transferPaymentBelongsToOrder(order, payment)) {
+      return (await creditTransferOrder(order, payment)).credited;
+    }
   }
   // Sin pago aprobado: si la transferencia guardada venció o se rechazó, la orden queda libre para otra.
   if (order.rebillPaymentId) {
@@ -117,40 +113,36 @@ export async function reconcileTransferOrder(order: TenantBillingOrder): Promise
 
 // Un ajuste proporcional pagado que no se aplicó: el pago no llegó por aviso, o se confirmó pero falló
 // el cambio de plan en Rebill. Se reintenta con la misma lógica que la confirmación del navegador.
-export async function reconcilePlanChange(change: TenantPlanChange): Promise<boolean> {
+export async function reconcilePlanChange(change: TenantPlanChange, recent: RebillPaymentRecord[]): Promise<boolean> {
   if (change.status === 'PAYMENT_CONFIRMED') {
     await applyChange(change.id, change.tenantId);
     return true;
   }
-  for (const email of await adminEmails(change.tenantId)) {
-    const paymentId = await findRebillPaymentIdByMetadata('gymhourPlanChangeId', change.id, email);
-    if (!paymentId) continue;
-    const payment = await fetchRebillPayment(paymentId);
-    if (payment.status !== 'approved' || !payment.customerEmail) continue;
-    await confirmPaidPlanChangePayment(change.id, paymentId, payment.customerEmail);
-    return true;
-  }
-  return false;
+  const paymentId = pickRebillPaymentByMetadata(recent, 'gymhourPlanChangeId', change.id);
+  if (!paymentId) return false;
+  const payment = await fetchRebillPayment(paymentId);
+  if (payment.id !== paymentId || payment.status !== 'approved') return false;
+  await confirmPaidPlanChangePayment(change.id, paymentId);
+  return true;
 }
 
 // --- Compras con tarjeta sin confirmar ---
 
-// Una compra con tarjeta pendiente cuyo primer pago no llegó ni por el navegador ni por aviso. Se buscan los
-// cobros de suscripciones del email de cada admin que no estén vinculados a ninguna orden, y se resuelven
-// como cualquier suscripción sin vincular (se vinculan solas si corresponden a una sola compra).
-export async function reconcilePendingCardOrder(order: TenantBillingOrder): Promise<number> {
+// Cobros de suscripciones posteriores a una compra con tarjeta pendiente que no llegaron ni por el navegador
+// ni por aviso. Los que no son de ninguna suscripción vinculada se guardan como pagos sin vincular, y el
+// paso siguiente los vincula a la orden que nombra su plan.
+export async function recordMissedCardPayments(recent: RebillPaymentRecord[], since: Date): Promise<number> {
   let found = 0;
-  for (const email of await adminEmails(order.tenantId)) {
-    for (const candidate of await searchRebillPaymentIds(email)) {
-      if (await systemPrisma.rebillProcessedPayment.findUnique({ where: { paymentId: candidate.id } })) continue;
-      if (await systemPrisma.rebillUnlinkedPayment.findUnique({ where: { paymentId: candidate.id } })) continue;
-      const payment = await fetchRebillPayment(candidate.id);
-      if (payment.id !== candidate.id || payment.status !== 'approved' || !payment.subscriptionId
-        || payment.createdAt < order.createdAt) continue;
-      if (await systemPrisma.tenantBillingOrder.findUnique({ where: { rebillSubscriptionId: payment.subscriptionId } })) continue;
-      await recordUnlinkedPayment(payment, payment.subscriptionId);
-      found += 1;
-    }
+  for (const candidate of recent) {
+    if (!candidate.subscriptionId || candidate.status !== 'approved' || (candidate.createdAt && candidate.createdAt < since)) continue;
+    if (await systemPrisma.rebillProcessedPayment.findUnique({ where: { paymentId: candidate.id } })) continue;
+    if (await systemPrisma.rebillUnlinkedPayment.findUnique({ where: { paymentId: candidate.id } })) continue;
+    if (await systemPrisma.tenantBillingOrder.findUnique({ where: { rebillSubscriptionId: candidate.subscriptionId } })) continue;
+    const payment = await fetchRebillPayment(candidate.id);
+    if (payment.id !== candidate.id || payment.status !== 'approved' || !payment.subscriptionId
+      || !Number.isFinite(payment.createdAt.getTime()) || payment.createdAt < since) continue;
+    await recordUnlinkedPayment(payment, payment.subscriptionId);
+    found += 1;
   }
   return found;
 }
@@ -203,12 +195,29 @@ export async function runRebillMaintenance(now = new Date()) {
     } catch (error) { fail(`baja ${change.id}`, error); }
   }
 
-  // 2) Compras con tarjeta pendientes de las últimas 2 semanas cuyo primer pago no llegó por ningún lado.
-  const pendingCards = await systemPrisma.tenantBillingOrder.findMany({ where: {
-    method: 'CARD', status: 'PENDING', createdAt: { gte: new Date(now.getTime() - PENDING_WINDOW_MS) },
-  } });
-  for (const order of pendingCards) {
-    try { await reconcilePendingCardOrder(order); } catch (error) { fail(`compra con tarjeta ${order.id}`, error); }
+  // Compras pendientes de las últimas 2 semanas y ajustes de plan del período en curso (dura como mucho un mes).
+  const pendingWindow = { gte: new Date(now.getTime() - PENDING_WINDOW_MS) };
+  const [pendingCards, transfers, changes] = await Promise.all([
+    systemPrisma.tenantBillingOrder.findMany({ where: { method: 'CARD', status: 'PENDING', createdAt: pendingWindow } }),
+    systemPrisma.tenantBillingOrder.findMany({ where: { method: 'TRANSFER', status: 'PENDING', createdAt: pendingWindow } }),
+    systemPrisma.tenantPlanChange.findMany({ where: {
+      amountArs: { gt: 0 }, status: { in: ['PENDING', 'PAYMENT_CONFIRMED'] }, periodEnd: { gt: now },
+    } }),
+  ]);
+  // Los pagos de Rebill desde la compra o el ajuste pendiente más viejo, buscados una sola vez: cada pago se
+  // encuentra por la orden o el cambio que nombra su metadata.
+  const searched = [...pendingCards, ...transfers, ...changes.filter(change => change.status === 'PENDING')];
+  let recent: RebillPaymentRecord[] | null = null;
+  if (searched.length) {
+    try {
+      recent = await listRebillPaymentsSince(new Date(Math.min(...searched.map(item => item.createdAt.getTime()))));
+    } catch (error) { fail('búsqueda de pagos recientes', error); }
+  }
+
+  // 2) Compras con tarjeta pendientes cuyo primer pago no llegó por ningún lado.
+  if (pendingCards.length && recent) {
+    const since = new Date(Math.min(...pendingCards.map(order => order.createdAt.getTime())));
+    try { await recordMissedCardPayments(recent, since); } catch (error) { fail('compras con tarjeta pendientes', error); }
   }
 
   // 3) Suscripciones cobradas sin orden: se vinculan solas si corresponden a una sola compra, se cancelan si
@@ -247,22 +256,17 @@ export async function runRebillMaintenance(now = new Date()) {
   }
 
   // 5) Transferencias pendientes de las últimas 2 semanas.
-  const transfers = await systemPrisma.tenantBillingOrder.findMany({ where: {
-    method: 'TRANSFER', status: 'PENDING', createdAt: { gte: new Date(now.getTime() - PENDING_WINDOW_MS) },
-  } });
-  for (const order of transfers) {
+  for (const order of recent ? transfers : []) {
     try {
-      if (await reconcileTransferOrder(order)) result.transferenciasAcreditadas += 1;
+      if (await reconcileTransferOrder(order, recent!)) result.transferenciasAcreditadas += 1;
     } catch (error) { fail(`transferencia ${order.id}`, error); }
   }
 
-  // 6) Ajustes de plan pagados (o por pagar) del período en curso. Un período dura como mucho un mes.
-  const changes = await systemPrisma.tenantPlanChange.findMany({ where: {
-    amountArs: { gt: 0 }, status: { in: ['PENDING', 'PAYMENT_CONFIRMED'] }, periodEnd: { gt: now },
-  } });
+  // 6) Ajustes de plan pagados (o por pagar) del período en curso. Los ya confirmados no necesitan la búsqueda.
   for (const change of changes) {
+    if (change.status === 'PENDING' && !recent) continue;
     try {
-      if (await reconcilePlanChange(change)) result.cambiosDePlanAplicados += 1;
+      if (await reconcilePlanChange(change, recent ?? [])) result.cambiosDePlanAplicados += 1;
     } catch (error) { fail(`cambio de plan ${change.id}`, error); }
   }
   return result;

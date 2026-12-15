@@ -1,15 +1,16 @@
 import type { TenantBillingOrder } from '@prisma/client';
 import { systemPrisma } from '../models/Prisma.js';
 import { notifyPurchaseConfirmed } from './billingNotifications.service.js';
-import { activateCardOrder, cardPaymentMatchesOrder } from './cardOrder.service.js';
+import { activateCardOrder, cardPaymentIsForOrder, logCardMismatch } from './cardOrder.service.js';
 import { fetchRebillPayment, fetchRebillSubscription, updateRebillSubscription, type RebillPayment } from './rebill.service.js';
 import { processRenewalPayment } from './rebillPayments.service.js';
 import { isTerminalSubscriptionStatus, liveSubscriptionOrders } from './tenantSubscription.service.js';
 
 // Suscripciones con tarjeta que Rebill cobró, pero que no quedaron vinculadas a ninguna orden de Gymhour.
-// Pasa si el navegador se cerró antes de confirmar, si Gymhour rechazó la confirmación (por ejemplo, otro
-// email) o si el admin pagó dos veces. Sin resolverlas, Rebill seguiría cobrando todos los meses sin que
-// el gimnasio tenga acceso. Ver BILLING_REBILL.md, "Pagos sin vincular".
+// Pasa si el navegador se cerró antes de confirmar, si el admin pagó dos veces o si el cobro no coincide con
+// la compra. Cada suscripción se vincula a la orden que nombra el plan con que se pagó (un plan por compra),
+// nunca por el email. Sin resolverlas, Rebill seguiría cobrando todos los meses sin que el gimnasio tenga
+// acceso. Ver BILLING_REBILL.md, "Pagos sin vincular".
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Tiempo que tiene el backoffice para vincular a mano una suscripción ambigua antes de que se cancele.
@@ -33,9 +34,27 @@ export async function recordUnlinkedPayment(payment: RebillPayment, subscription
   } });
 }
 
-const markLinked = (subscriptionId: string, orderId: string, linkedBy: string) => systemPrisma.rebillUnlinkedPayment.updateMany({
+const markLinked = (subscriptionId: string, orderId: string | null, linkedBy: string) => systemPrisma.rebillUnlinkedPayment.updateMany({
   where: { subscriptionId, linkedAt: null }, data: { linkedAt: new Date(), linkedOrderId: orderId, linkedBy },
 });
+
+type RebillSubscription = Awaited<ReturnType<typeof fetchRebillSubscription>>;
+
+// Los planes de Gymhour: el de una compra (con la orden en la metadata) y el compartido de cada nivel (con el
+// código del plan), todos con un nombre que empieza con "Gymhour ". Solo una suscripción con un plan de
+// Gymhour se cancela sola: la cuenta de Rebill puede tener otras suscripciones que no son de Gymhour.
+const isGymhourPlan = (subscription: RebillSubscription) => Boolean(subscription.orderId || subscription.planCode
+  || subscription.planName?.startsWith('Gymhour '));
+// Se sabe que no es de Gymhour: Rebill devolvió el nombre del plan y no es uno de Gymhour.
+const isForeignPlan = (subscription: RebillSubscription) => !isGymhourPlan(subscription) && subscription.planName !== null;
+
+// La compra a la que pertenece la suscripción: la nombra la metadata del plan con que se pagó o, si Rebill no
+// devuelve la metadata, el plan propio que se guardó en la orden.
+async function orderOfSubscription(subscription: RebillSubscription): Promise<TenantBillingOrder | null> {
+  if (subscription.orderId) return systemPrisma.tenantBillingOrder.findUnique({ where: { id: subscription.orderId } });
+  if (!subscription.planId) return null;
+  return systemPrisma.tenantBillingOrder.findUnique({ where: { rebillPlanId: subscription.planId } });
+}
 
 // La suscripción ya tiene orden (el navegador confirmó después del aviso): los cobros que quedaron sueltos
 // son renovaciones, que se acreditan con la lógica de siempre.
@@ -73,45 +92,40 @@ export async function resolveUnlinkedSubscription(
     const subscription = await fetchRebillSubscription(subscriptionId);
     if (subscription.id !== subscriptionId) throw new Error('REBILL_SUBSCRIPTION_MISMATCH');
     const [first, ...renewals] = payments;
-    // Los gimnasios donde el email que pagó es admin.
-    const tenantIds = first.customerEmail ? [...new Set((await systemPrisma.user.findMany({
-      where: { role: 'ADMIN', email: first.customerEmail }, select: { tenantId: true },
-    })).map(user => user.tenantId))] : [];
-    const withLiveSubscription: number[] = [];
-    const candidates: TenantBillingOrder[] = [];
-    for (const tenantId of tenantIds) {
-      // Un gimnasio con otra suscripción vigente no puede tener una segunda: si esta es suya, sobra.
-      if ((await liveSubscriptionOrders(tenantId)).some(order => order.rebillSubscriptionId !== subscriptionId)) {
-        withLiveSubscription.push(tenantId); continue;
-      }
-      const pending = await systemPrisma.tenantBillingOrder.findMany({ where: { tenantId, method: 'CARD', status: 'PENDING' } });
-      candidates.push(...pending.filter(order => cardPaymentMatchesOrder(order, first, subscription)));
-    }
-
-    // Una sola orden posible: es la misma validación que hace el navegador al confirmar, con el email de un
-    // admin de ese gimnasio. Se vincula sola, con las renovaciones que también hayan quedado sueltas.
-    if (candidates.length === 1) {
-      const [order] = candidates;
-      const { activated, paidUntil } = await systemPrisma.$transaction(tx => activateCardOrder(tx, order, first, subscription));
-      if (!activated) continue; // Otro proceso la confirmó: se vuelve a mirar.
-      notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
-      const current = await systemPrisma.tenantBillingOrder.findUniqueOrThrow({ where: { id: order.id } });
-      await settleLinked(current, renewals, 'Automático · Gymhour');
-      return 'LINKED';
-    }
-
     const terminal = isTerminalSubscriptionStatus(subscription.status);
-    // El admin pagó de nuevo teniendo la suscripción vigente: se cancela la de más. El primer cobro queda en
-    // "Pagos sin vincular" para devolverlo desde Rebill.
-    if (!candidates.length && tenantIds.length > 0 && withLiveSubscription.length === tenantIds.length) {
-      // Ya cancelada: solo falta devolver el cobro desde Rebill.
-      if (terminal) return 'NEEDS_REVIEW';
-      await updateRebillSubscription(subscriptionId, { status: 'cancelled' });
-      console.error('[rebill] suscripción duplicada cancelada: devolver el cobro desde Rebill', { subscriptionId, paymentId: first.id });
-      return 'DUPLICATE_CANCELLED';
+    // Una suscripción de la cuenta de Rebill que no es de Gymhour: no se toca. Se marca para que no aparezca
+    // en "Pagos sin vincular" ni se vuelva a revisar.
+    if (isForeignPlan(subscription)) {
+      await markLinked(subscriptionId, null, 'Ignorado · no es un plan de Gymhour');
+      return 'NOTHING';
     }
-    // Ambigua o de un email desconocido: la vincula el backoffice. Si en 7 días nadie lo hizo, se cancela.
-    if (options.cancelStale && !terminal && now.getTime() - first.createdAt.getTime() > ORPHAN_CANCEL_AFTER_MS) {
+    const order = await orderOfSubscription(subscription);
+    if (order) {
+      // Un gimnasio con otra suscripción vigente no puede tener una segunda: el admin pagó de nuevo y esta
+      // sobra. Se cancela; el primer cobro queda en "Pagos sin vincular" para devolverlo desde Rebill.
+      if ((await liveSubscriptionOrders(order.tenantId)).some(item => item.rebillSubscriptionId !== subscriptionId)) {
+        // Ya cancelada: solo falta devolver el cobro desde Rebill.
+        if (terminal) return 'NEEDS_REVIEW';
+        await updateRebillSubscription(subscriptionId, { status: 'cancelled' });
+        console.error('[rebill] suscripción duplicada cancelada: devolver el cobro desde Rebill', { subscriptionId, paymentId: first.id });
+        return 'DUPLICATE_CANCELLED';
+      }
+      // La compra sigue pendiente y Rebill cobró lo que corresponde: es la misma validación que hace el
+      // navegador al confirmar. Se vincula sola, con las renovaciones que también hayan quedado sueltas.
+      if (order.method === 'CARD' && order.status === 'PENDING' && cardPaymentIsForOrder(order, first, subscription)) {
+        const { activated, paidUntil } = await systemPrisma.$transaction(tx => activateCardOrder(tx, order, first, subscription));
+        if (!activated) continue; // Otro proceso la confirmó: se vuelve a mirar.
+        notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
+        const current = await systemPrisma.tenantBillingOrder.findUniqueOrThrow({ where: { id: order.id } });
+        await settleLinked(current, renewals, 'Automático · Gymhour');
+        return 'LINKED';
+      }
+      if (order.method === 'CARD' && order.status === 'PENDING') logCardMismatch('rebill', order, first, subscription);
+    }
+    // Sin una compra pendiente que le corresponda (el cobro no coincide con la orden, la orden ya se pagó o
+    // es una suscripción con el plan compartido): la vincula el backoffice. Si en 7 días nadie lo hizo, se cancela.
+    if (options.cancelStale && !terminal && isGymhourPlan(subscription)
+      && now.getTime() - first.createdAt.getTime() > ORPHAN_CANCEL_AFTER_MS) {
       await updateRebillSubscription(subscriptionId, { status: 'cancelled' });
       console.error('[rebill] suscripción sin vincular cancelada a los 7 días', { subscriptionId, paymentId: first.id });
       return 'CANCELLED';

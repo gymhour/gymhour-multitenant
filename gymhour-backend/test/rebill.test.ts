@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ALL_BILLING_PLANS } from '../src/services/billingCatalog.service.js';
-import { changeRebillSubscriptionPlan, createRebillCardUpdateLink, updateRebillSubscription, fetchRebillPayment, findRebillPaymentIdByMetadata, fetchRebillSubscription, findOrCreateRebillPlan, rebillSubscriptionMatchesOrder, validRebillSignature } from '../src/services/rebill.service.js';
+import {
+  changeRebillSubscriptionPlan, createRebillCardUpdateLink, createRebillOrderPlan, updateRebillSubscription, fetchRebillPayment,
+  findRebillPaymentIdByMetadata, fetchRebillSubscription, findOrCreateRebillPlan, listRebillPaymentsSince, rebillOrderPlanName,
+  rebillSubscriptionMatchesOrder, validRebillSignature,
+} from '../src/services/rebill.service.js';
 
 describe('Rebill configuration and webhook signature', () => {
   afterEach(() => {
@@ -43,22 +47,121 @@ describe('Rebill configuration and webhook signature', () => {
     expect(payment).toMatchObject({ orderId: 'order_123', subscriptionId: null });
   });
 
-  it('finds the transfer payment of an order by its metadata', async () => {
+  it('finds the transfer payment of an order by its metadata, whatever email paid it', async () => {
     process.env.REBILL_SECRET_KEY = 'sk_test';
+    const record = (id: string, status: string, metadata: unknown = null) => ({
+      id, status, metadata, createdAt: '2026-11-04T10:00:00Z', customer: { email: `${id}@cualquiera.test` },
+    });
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ records: [
-      { id: 'test_pay_other', status: 'approved', metadata: { gymhourOrderId: 'order_other' } },
-      { id: 'test_pay_pending', status: 'pending', metadata: { gymhourOrderId: 'order_123' } },
-      { id: 'test_pay_ok', status: 'approved', metadata: { gymhourOrderId: 'order_123' } },
-      { id: 'test_pay_card', status: 'approved', metadata: null },
-      { id: 'test_pay_change', status: 'approved', metadata: { gymhourPlanChangeId: 'change_1' } },
+      record('test_pay_other', 'approved', { gymhourOrderId: 'order_other' }),
+      record('test_pay_pending', 'pending', { gymhourOrderId: 'order_123' }),
+      record('test_pay_ok', 'approved', { gymhourOrderId: 'order_123' }),
+      record('test_pay_card', 'approved'),
+      record('test_pay_change', 'approved', { gymhourPlanChangeId: 'change_1' }),
     ] }) });
     vi.stubGlobal('fetch', fetchMock);
-    expect(await findRebillPaymentIdByMetadata('gymhourOrderId', 'order_123', 'admin@example.com')).toBe('test_pay_ok');
+    const since = new Date('2026-11-04T00:00:00Z');
+    expect(await findRebillPaymentIdByMetadata('gymhourOrderId', 'order_123', since)).toBe('test_pay_ok');
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.rebill.com/v3/payments/search');
     expect(fetchMock.mock.calls[0][1].method).toBe('POST');
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ search: 'admin@example.com' });
-    expect(await findRebillPaymentIdByMetadata('gymhourOrderId', 'order_missing', 'admin@example.com')).toBeNull();
-    expect(await findRebillPaymentIdByMetadata('gymhourPlanChangeId', 'change_1', 'admin@example.com')).toBe('test_pay_change');
+    // Sin texto de búsqueda: lista todos los pagos de la cuenta, no los de un email.
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ pagination: { limit: 20, offset: 0, sort: 'created_at', order: 'DESC' } });
+    expect(await findRebillPaymentIdByMetadata('gymhourOrderId', 'order_missing', since)).toBeNull();
+    expect(await findRebillPaymentIdByMetadata('gymhourPlanChangeId', 'change_1', since)).toBe('test_pay_change');
+  });
+
+  it('pages back until the payments are older than the date asked for', async () => {
+    process.env.REBILL_SECRET_KEY = 'sk_test';
+    const page = (prefix: string, createdAt: string, size = 20) => Array.from({ length: size }, (_, index) => ({
+      id: `test_pay_${prefix}${index}`, status: 'approved', createdAt, metadata: null,
+    }));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ records: page('new', '2026-11-05T10:00:00Z') }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ records: [
+        ...page('mid', '2026-11-04T10:00:00Z', 10), ...page('old', '2026-10-01T10:00:00Z', 10),
+      ] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const records = await listRebillPaymentsSince(new Date('2026-11-04T00:00:00Z'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).pagination).toMatchObject({ offset: 20, limit: 20 });
+    expect(records).toHaveLength(30);
+    expect(records.some(item => item.id.startsWith('test_pay_old'))).toBe(false);
+  });
+
+  it('stops with an error instead of giving a search it could not finish as done', async () => {
+    process.env.REBILL_SECRET_KEY = 'sk_test';
+    let call = 0;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      call += 1;
+      return { ok: true, json: async () => ({ records: Array.from({ length: 20 }, (_, index) => ({
+        id: `test_pay_${call}_${index}`, status: 'approved', createdAt: '2026-11-05T10:00:00Z',
+      })) }) };
+    }));
+    await expect(listRebillPaymentsSince(new Date('2026-11-04T00:00:00Z'))).rejects.toThrow('REBILL_PAYMENT_SEARCH_TOO_LONG');
+  });
+
+  it('creates the plan of a card purchase with the gym name and the order reference', async () => {
+    process.env.REBILL_SECRET_KEY = 'sk_test';
+    const plan = ALL_BILLING_PLANS.find(item => item.code === 'ESSENTIAL_MONTHLY')!;
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      id: 'test_pln_order', status: 'active', name: [{ language: 'es', text: 'Gymhour Esencial Mensual · Gym Norte' }],
+      frequency: { period: 'month', count: 1 }, repetitions: null, prices: [{ amount: plan.amountArs, currency: 'ARS', isDefault: true }],
+    }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const order = { id: 'order_123', tenantId: 7, amountArs: plan.amountArs, months: 1 };
+    expect(await createRebillOrderPlan(plan, order, '  Gym\n  Norte ')).toBe('test_pln_order');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.rebill.com/v3/plans');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      name: [{ language: 'es', text: 'Gymhour Esencial Mensual · Gym Norte' }],
+      frequency: { period: 'month', count: 1 }, prices: [{ amount: plan.amountArs, currency: 'ARS', isDefault: true }],
+      metadata: { gymhourPlanCode: 'ESSENTIAL_MONTHLY', gymhourOrderId: 'order_123', gymhourTenantId: '7' },
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      id: 'test_pln_order', status: 'active', name: [{ language: 'es', text: 'Gymhour Esencial Mensual · Gym Norte' }],
+      frequency: { period: 'month', count: 1 }, repetitions: null, prices: [{ amount: 1, currency: 'ARS', isDefault: true }],
+    }) }));
+    await expect(createRebillOrderPlan(plan, order, 'Gym Norte')).rejects.toThrow('REBILL_PLAN_CREATION_INVALID');
+  });
+
+  it('accepts the plan of a purchase by its name prefix and its plan code, never another level', () => {
+    const essential = ALL_BILLING_PLANS.find(item => item.code === 'ESSENTIAL_MONTHLY')!;
+    const terms = { amount: essential.amountArs, currency: 'ARS', period: 'month', count: 1, repetitions: null };
+    const order = { planCode: 'ESSENTIAL_MONTHLY', amountArs: essential.amountArs, months: 1 };
+    const subscription = (planName: string, planCode: string | null = 'ESSENTIAL_MONTHLY') => ({ terms, planTerms: terms, planName, planCode });
+    expect(rebillSubscriptionMatchesOrder(subscription(rebillOrderPlanName(essential, 'Gym Norte')), order)).toBe(true);
+    expect(rebillSubscriptionMatchesOrder(subscription('Gymhour Esencial Mensual', null), order)).toBe(true);
+    expect(rebillSubscriptionMatchesOrder(subscription('Gymhour Esencial Mensual · Gym', 'PRO_MONTHLY'), order)).toBe(false);
+    expect(rebillSubscriptionMatchesOrder(subscription('Gymhour Esencial Mensualmente'), order)).toBe(false);
+    expect(rebillSubscriptionMatchesOrder(subscription('Gymhour Pro Mensual · Gym'), order)).toBe(false);
+    expect(rebillOrderPlanName(essential, 'x'.repeat(200))).toHaveLength('Gymhour Esencial Mensual · '.length + 40);
+    // Corta por caracteres, sin partir un emoji en dos.
+    expect(rebillOrderPlanName(essential, `${'a'.repeat(39)}💪💪`)).toBe(`Gymhour Esencial Mensual · ${'a'.repeat(39)}💪`);
+    expect(rebillOrderPlanName(essential, '   ')).toBe('Gymhour Esencial Mensual');
+  });
+
+  it('accepts a purchase plan whose gym name Rebill adjusted, and logs what it rejects', async () => {
+    process.env.REBILL_SECRET_KEY = 'sk_test';
+    const plan = ALL_BILLING_PLANS.find(item => item.code === 'ESSENTIAL_MONTHLY')!;
+    const order = { id: 'order_123', tenantId: 7, amountArs: plan.amountArs, months: 1 };
+    const created = (text: string) => ({ ok: true, json: async () => ({ data: {
+      id: 'pln_order', status: 'active', name: [{ language: 'es', text }],
+      frequency: { period: 'month', count: 1 }, repetitions: null, prices: [{ amount: plan.amountArs, currency: 'ARS', isDefault: true }],
+    } }) });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(created('Gymhour Esencial Mensual · Gym Nor')));
+    expect(await createRebillOrderPlan(plan, order, 'Gym Norte')).toBe('pln_order');
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(created('Gymhour Pro Mensual · Gym Norte')));
+    await expect(createRebillOrderPlan(plan, order, 'Gym Norte')).rejects.toThrow('REBILL_PLAN_CREATION_INVALID');
+    expect(log).toHaveBeenCalledWith('[rebill] plan creado con datos inesperados', expect.objectContaining({ id: 'pln_order' }));
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 422, text: async () => '{"message":["metadata must be an object"]}' }));
+    await expect(createRebillOrderPlan(plan, order, 'Gym Norte')).rejects.toThrow('REBILL_LOOKUP_422');
+    expect(log).toHaveBeenCalledWith('[rebill] pedido rechazado', expect.objectContaining({
+      method: 'POST', path: 'plans', status: 422, detail: '{"message":["metadata must be an object"]}',
+    }));
+    log.mockRestore();
   });
 
   it('changes the recurring plan without charging the current cycle', async () => {
@@ -160,13 +263,15 @@ describe('Rebill configuration and webhook signature', () => {
     expect(rebillSubscriptionMatchesOrder(subscription, { planCode: 'UP_TO_100_MONTHLY', amountArs: 50000, months: 1 })).toBe(false);
   });
 
-  it('reuses a matching sandbox plan without creating another', async () => {
+  it('reuses a matching shared plan without creating another, never the plan of a purchase', async () => {
     process.env.REBILL_SECRET_KEY = 'sk_test';
     const plan = ALL_BILLING_PLANS.find(item => item.code === 'UP_TO_100_QUARTERLY')!;
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ records: [{
-      id: 'test_pln_existing', status: 'active', name: [{ language: 'es', text: 'Gymhour 1–100 Trimestral' }],
-      frequency: { period: 'month', count: 3 }, prices: [{ amount: 135000, currency: 'ARS', isDefault: true }],
-    }] }) });
+    const shared = { status: 'active', name: [{ language: 'es', text: 'Gymhour 1–100 Trimestral' }],
+      frequency: { period: 'month', count: 3 }, prices: [{ amount: 135000, currency: 'ARS', isDefault: true }] };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ records: [
+      { ...shared, id: 'test_pln_order', metadata: { gymhourOrderId: 'order_otra' } },
+      { ...shared, id: 'test_pln_existing' },
+    ] }) });
     vi.stubGlobal('fetch', fetchMock);
     expect(await findOrCreateRebillPlan(plan)).toBe('test_pln_existing');
     expect(fetchMock).toHaveBeenCalledTimes(1);

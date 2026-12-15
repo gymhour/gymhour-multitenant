@@ -18,7 +18,9 @@ vi.mock('../src/services/billingNotifications.service.js', () => notify);
 
 // --- Rebill en memoria ---
 const rebillState = vi.hoisted(() => ({
-  subscriptions: {} as Record<string, { planCode: string; status: string }>,
+  // Planes: los compartidos del catálogo (sin orden) y los propios de cada compra con tarjeta.
+  plans: {} as Record<string, { planCode: string; orderId: string | null; name: string }>,
+  subscriptions: {} as Record<string, { planId: string; planCode: string; status: string; customerEmail: string }>,
   payments: {} as Record<string, any>,
   seq: 0,
 }));
@@ -28,25 +30,42 @@ vi.mock('../src/services/rebill.service.js', async importOriginal => {
   const subscription = (id: string) => {
     const sub = rebillState.subscriptions[id];
     if (!sub) throw new Error('REBILL_LOOKUP_404');
-    const plan = ALL_BILLING_PLANS.find((item: any) => item.code === sub.planCode)!;
+    const stored = rebillState.plans[sub.planId];
+    const plan = ALL_BILLING_PLANS.find((item: any) => item.code === stored.planCode)!;
     const terms = { amount: plan.amountArs, currency: 'ARS', period: 'month', count: plan.months, repetitions: null };
-    return { id, status: sub.status, planId: `pln_${sub.planCode}`, customerId: null, orderId: null,
-      planName: real.rebillPlanName(plan), terms, planTerms: terms };
+    return { id, status: sub.status, planId: sub.planId, customerId: null, orderId: stored.orderId, planCode: stored.planCode,
+      planName: stored.name, terms, planTerms: terms };
   };
   return {
     ...real,
-    findOrCreateRebillPlan: async (plan: any) => `pln_${plan.code}`,
+    findOrCreateRebillPlan: async (plan: any) => {
+      rebillState.plans[`pln_${plan.code}`] = { planCode: plan.code, orderId: null, name: real.rebillPlanName(plan) };
+      return `pln_${plan.code}`;
+    },
+    createRebillOrderPlan: async (plan: any, order: any, gymName: string) => {
+      rebillState.seq += 1;
+      const id = `pln_order_${rebillState.seq}`;
+      rebillState.plans[id] = { planCode: plan.code, orderId: order.id, name: real.rebillOrderPlanName(plan, gymName) };
+      return id;
+    },
     fetchRebillSubscription: async (id: string) => subscription(id),
-    changeRebillSubscriptionPlan: async (id: string, planId: string) => { rebillState.subscriptions[id].planCode = planId.replace('pln_', ''); },
+    changeRebillSubscriptionPlan: async (id: string, planId: string) => {
+      Object.assign(rebillState.subscriptions[id], { planId, planCode: rebillState.plans[planId].planCode });
+    },
     updateRebillSubscription: async (id: string, changes: any) => { if (changes.status) rebillState.subscriptions[id].status = changes.status; },
     createRebillCardUpdateLink: async () => 'https://pay.rebill.test/card',
     fetchRebillPayment: async (id: string) => {
       if (!rebillState.payments[id]) throw new Error('REBILL_LOOKUP_404');
       return { ...rebillState.payments[id] };
     },
-    findRebillPaymentIdByMetadata: async (key: string, value: string, email: string) => {
+    // Todos los pagos de la cuenta desde una fecha, del más nuevo al más viejo: no filtra por email.
+    listRebillPaymentsSince: async (since: Date) => Object.values(rebillState.payments).reverse()
+      .filter((item: any) => item.createdAt >= since)
+      .map((item: any) => ({ id: item.id, status: item.status, subscriptionId: item.subscriptionId,
+        orderId: item.orderId, changeId: item.changeId, createdAt: item.createdAt })),
+    findRebillPaymentIdByMetadata: async (key: string, value: string, since: Date) => {
       const matches = Object.values(rebillState.payments).reverse()
-        .filter((item: any) => item.customerEmail === email && item.metadata?.[key] === value);
+        .filter((item: any) => item.createdAt >= since && item.metadata?.[key] === value);
       return (matches.find((item: any) => item.status === 'approved') ?? matches[0])?.id ?? null;
     },
     searchRebillPaymentIds: async (email: string) => Object.values(rebillState.payments).reverse()
@@ -76,17 +95,19 @@ const newPayment = (data: Record<string, unknown>) => {
   rebillState.payments[payment.id] = payment;
   return payment;
 };
-// Checkout con plan-id: crea la suscripción y cobra el primer mes.
-const cardCheckout = (planCode: string) => {
+// Checkout con plan-id: crea la suscripción con el plan que devolvió la orden y cobra el primer mes.
+const cardCheckout = (planId: string, customerEmail = ADMIN) => {
   rebillState.seq += 1;
   const subscriptionId = `sub_${rebillState.seq}`;
-  rebillState.subscriptions[subscriptionId] = { planCode, status: 'active' };
-  const payment = newPayment({ amount: price(planCode), subscriptionId });
+  const { planCode } = rebillState.plans[planId];
+  rebillState.subscriptions[subscriptionId] = { planId, planCode, status: 'active', customerEmail };
+  const payment = newPayment({ amount: price(planCode), subscriptionId, customerEmail });
   return { paymentId: payment.id, subscriptionId };
 };
-// Rebill cobra la cuota del mes con el plan en el que esté la suscripción.
+// Rebill cobra la cuota del mes al mismo cliente, con el plan en el que esté la suscripción.
 const charge = (subscriptionId: string, status = 'approved') => newPayment({
   amount: price(rebillState.subscriptions[subscriptionId].planCode), subscriptionId, status,
+  customerEmail: rebillState.subscriptions[subscriptionId].customerEmail,
 });
 
 // --- Pedidos al backend ---
@@ -136,11 +157,12 @@ afterAll(() => {
 beforeEach(async () => {
   vi.clearAllMocks();
   resetFakePrisma();
+  rebillState.plans = {};
   rebillState.subscriptions = {};
   rebillState.payments = {};
   // Los valores por defecto del esquema de Prisma.
   db.tenantBillingOrder = db.tenantBillingOrder ?? fakeModel({ unique: ['rebillPaymentId', 'rebillSubscriptionId'], defaults: () => ({
-    status: 'PENDING', creditUsedArs: 0, rebillPaymentId: null, rebillSubscriptionId: null, rebillSubscriptionStatus: null,
+    status: 'PENDING', creditUsedArs: 0, rebillPaymentId: null, rebillSubscriptionId: null, rebillSubscriptionStatus: null, rebillPlanId: null,
     rebillLatestPaymentId: null, currentPeriodStart: null, paidAt: null, paidUntil: null, failureNotifiedUntil: null,
     pausedBySuspensionAt: null, cancelledAt: null,
   }) });
@@ -170,12 +192,17 @@ describe('suscripción con tarjeta', () => {
     const shown = await asAdmin(catalog);
     expect(shown.body.plans.map((plan: any) => plan.code)).toEqual(['ESSENTIAL_MONTHLY', 'PRO_MONTHLY']);
 
-    // 2) Compra Esencial con tarjeta y el navegador confirma.
+    // 2) Compra Esencial con tarjeta y el navegador confirma. El checkout cobra con un plan propio de la orden,
+    // con el nombre del gimnasio; el admin paga con otro email y se vincula igual.
     const order = await asAdmin(createOrder, { body: { planCode: 'ESSENTIAL_MONTHLY', method: 'CARD' } });
     expect(order.statusCode).toBe(201);
-    expect(order.body.planId).toBe('pln_ESSENTIAL_MONTHLY');
+    const { planId } = order.body;
+    expect(rebillState.plans[planId]).toEqual({ planCode: 'ESSENTIAL_MONTHLY', orderId: order.body.order.id, name: 'Gymhour Esencial Mensual · Gym' });
+    // Si vuelve a abrir el pago, reutiliza la orden y su plan.
+    expect((await asAdmin(createOrder, { body: { planCode: 'ESSENTIAL_MONTHLY', method: 'CARD' } })).body.planId).toBe(planId);
+    expect(Object.keys(rebillState.plans)).toHaveLength(1);
     at('2026-12-01T12:05:00.000Z');
-    const checkout = cardCheckout('ESSENTIAL_MONTHLY');
+    const checkout = cardCheckout(planId, 'personal@otro-mail.test');
     const confirmed = await asAdmin(confirmCard, { params: { id: order.body.order.id }, body: checkout });
     expect(confirmed.body).toEqual({ paidUntil: new Date('2027-01-01T12:05:00.000Z') });
     expect(await access()).toMatchObject({ state: 'PAID', tierCode: 'ESSENTIAL', planCode: 'ESSENTIAL_MONTHLY' });
@@ -270,7 +297,7 @@ describe('suscripción con tarjeta', () => {
 
   it('una cancelación de baja que quedó a medias no deja la renovación sin acreditar', async () => {
     const order = await asAdmin(createOrder, { body: { planCode: 'PRO_MONTHLY', method: 'CARD' } });
-    const checkout = cardCheckout('PRO_MONTHLY');
+    const checkout = cardCheckout(order.body.planId);
     await asAdmin(confirmCard, { params: { id: order.body.order.id }, body: checkout });
     at('2026-12-10T12:00:00.000Z');
     await changePlan('ESSENTIAL_MONTHLY');
@@ -285,9 +312,9 @@ describe('suscripción con tarjeta', () => {
     expect((await access()).tierCode).toBe('ESSENTIAL');
   });
 
-  it('si el navegador se cerró antes de confirmar, el aviso vincula la compra solo', async () => {
+  it('si el navegador se cerró antes de confirmar, el aviso vincula la compra solo, con cualquier email', async () => {
     const order = await asAdmin(createOrder, { body: { planCode: 'ESSENTIAL_MONTHLY', method: 'CARD' } });
-    const checkout = cardCheckout('ESSENTIAL_MONTHLY');
+    const checkout = cardCheckout(order.body.planId, 'personal@otro-mail.test');
     expect(await paymentWebhook(rebillState.payments[checkout.paymentId])).toBe(204);
     expect(db.tenantBillingOrder.rows.find((row: any) => row.id === order.body.order.id)).toMatchObject({ status: 'PAID' });
     expect(await access()).toMatchObject({ state: 'PAID', tierCode: 'ESSENTIAL' });
@@ -299,9 +326,10 @@ describe('suscripción por transferencia', () => {
     const order = await asAdmin(createOrder, { body: { planCode: 'PRO_MONTHLY', method: 'TRANSFER' } });
     expect(order.statusCode).toBe(201);
     const orderId = order.body.order.id;
-    // El checkout genera el QR: el pago existe pendiente.
+    // El checkout genera el QR: el pago existe pendiente. El admin lo paga con otro email.
     at('2026-12-01T12:05:00.000Z');
-    const qr = newPayment({ amount: price('PRO_MONTHLY'), status: 'pending', metadata: { gymhourOrderId: orderId } });
+    const qr = newPayment({ amount: price('PRO_MONTHLY'), status: 'pending', metadata: { gymhourOrderId: orderId },
+      customerEmail: 'personal@otro-mail.test' });
     const pending = await asAdmin(confirmTransfer, { params: { id: orderId } });
     expect(pending.statusCode).toBe(202);
     expect((await access()).state).toBe('EXPIRED');

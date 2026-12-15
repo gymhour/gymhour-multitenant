@@ -12,6 +12,28 @@ export function rebillPlanName(plan: { tierCode: string; periodLabel: string }):
   return `Gymhour ${tierNames[plan.tierCode]} ${plan.periodLabel}`;
 }
 
+// El plan de una compra con tarjeta lleva el nombre del gimnasio: lo ve el admin en el checkout y el equipo en
+// el panel de Rebill. Es solo para leerlo: la orden se identifica por el ID del plan y por su metadata.
+// Hasta 40 caracteres del nombre, contados sin partir emojis ni acentos compuestos.
+export function rebillOrderPlanName(plan: { tierCode: string; periodLabel: string }, gymName: string): string {
+  const gym = Array.from(gymName.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 40).join('').trim();
+  return gym ? `${rebillPlanName(plan)} · ${gym}` : rebillPlanName(plan);
+}
+
+// El nombre de un plan de Rebill en español (viene como lista por idioma; se acepta también texto).
+function planNameText(plan: any): string | null {
+  if (typeof plan?.name === 'string') return plan.name;
+  if (!Array.isArray(plan?.name)) return null;
+  const text = (plan.name.find((item: any) => item?.language === 'es') ?? plan.name[0])?.text;
+  return typeof text === 'string' ? text : null;
+}
+
+// El nombre del plan corresponde al plan de Gymhour: el compartido o el de una compra (con el gimnasio al final).
+function planNameMatches(name: unknown, expected: { tierCode: string; periodLabel: string }): boolean {
+  const base = rebillPlanName(expected);
+  return typeof name === 'string' && (name === base || name.startsWith(`${base} · `));
+}
+
 export type RebillPayment = {
   id: string;
   status: string;
@@ -33,7 +55,15 @@ async function rebillRequest(path: string, method = 'GET', payload?: unknown): P
     method, headers: { 'x-api-key': key, ...(payload ? { 'content-type': 'application/json' } : {}) },
     ...(payload ? { body: JSON.stringify(payload) } : {}), signal: AbortSignal.timeout(7000),
   });
-  if (!response.ok) throw new Error(`REBILL_LOOKUP_${response.status}`);
+  if (!response.ok) {
+    // Un pedido que Rebill rechaza por su contenido (400, 422) explica qué campo falta o sobra: se deja en el log.
+    // Los demás errores (404, 5xx) no traen nada útil.
+    if ([400, 422].includes(response.status)) {
+      const detail = (await response.text().catch(() => '')).slice(0, 500);
+      console.error('[rebill] pedido rechazado', { method, path, status: response.status, detail });
+    }
+    throw new Error(`REBILL_LOOKUP_${response.status}`);
+  }
   return await response.json() as Record<string, any>;
 }
 
@@ -62,13 +92,32 @@ export async function createRebillCardUpdateLink(subscriptionId: string): Promis
   return url;
 }
 
-function planMatches(plan: any, expected: BillingPlan): boolean {
+const frequencyFor = (months: number) => (months === 12 ? { period: 'year', count: 1 } : { period: 'month', count: months });
+
+function termsMatch(terms: SubscriptionTerms | null, amountArs: number, months: number): boolean {
+  return Boolean(terms && terms.amount === amountArs && terms.currency === 'ARS'
+    && ((terms.period === 'month' && terms.count === months) || (months === 12 && terms.period === 'year' && terms.count === 1)));
+}
+
+// Un plan activo, sin prueba ni fin, con el importe y la frecuencia esperados.
+function recurringPlanMatches(plan: any, amountArs: number, months: number): boolean {
   const terms = subscriptionTerms(plan, plan);
-  return plan?.status === 'active' && plan?.name?.some?.((name: any) => name.text === rebillPlanName(expected))
-    && Boolean(terms && terms.amount === expected.amountArs && terms.currency === 'ARS'
-      && ((terms.period === 'month' && terms.count === expected.months)
-        || (expected.months === 12 && terms.period === 'year' && terms.count === 1))
-      && terms.repetitions === null && !plan.trialPeriodDays);
+  return plan?.status === 'active' && termsMatch(terms, amountArs, months) && terms?.repetitions === null && !plan.trialPeriodDays;
+}
+
+// El plan compartido de un plan del catálogo. Nunca el de una compra, aunque tenga el mismo importe: ese
+// identifica a otra orden.
+function planMatches(plan: any, expected: BillingPlan): boolean {
+  return !plan?.metadata?.gymhourOrderId && planNameText(plan) === rebillPlanName(expected)
+    && recurringPlanMatches(plan, expected.amountArs, expected.months);
+}
+
+// Lo que devolvió Rebill al crear un plan que no se pudo validar, sin datos de clientes (un plan no los tiene).
+function logInvalidPlan(result: any): void {
+  console.error('[rebill] plan creado con datos inesperados', {
+    id: result?.id, status: result?.status, name: result?.name, frequency: result?.frequency, prices: result?.prices,
+    repetitions: result?.repetitions, trialPeriodDays: result?.trialPeriodDays, keys: Object.keys(result ?? {}),
+  });
 }
 
 const provisioning = new Map<string, Promise<string>>();
@@ -85,18 +134,42 @@ export async function findOrCreateRebillPlan(plan: BillingPlan): Promise<string>
     if (found?.id) return String(found.id);
     const created = await rebillRequest('plans', 'POST', {
       name: [{ language: 'es', text: name }],
-      frequency: plan.months === 12 ? { period: 'year', count: 1 } : { period: 'month', count: plan.months },
+      frequency: frequencyFor(plan.months),
       prices: [{ amount: plan.amountArs, currency: 'ARS', isDefault: true }],
       metadata: { gymhourPlanCode: plan.code },
     });
     const result = created.data?.plan ?? created.data ?? created.plan ?? created;
     if (!/^(test_)?pln_[\w-]+$/.test(String(result.id ?? '')) || !planMatches(result, plan)) {
+      logInvalidPlan(result);
       throw new Error('REBILL_PLAN_CREATION_INVALID');
     }
     return String(result.id);
   })();
   provisioning.set(plan.code, lookup);
   try { return await lookup; } finally { provisioning.delete(plan.code); }
+}
+
+// Plan propio de una compra con tarjeta. El checkout cobra con este plan, y su metadata lleva el ID de la
+// orden: así la suscripción que crea Rebill se vincula a la orden, pague el admin con el email que pague.
+// Tiene el importe y la frecuencia de la orden. Ver BILLING_REBILL.md, "Cómo se identifica cada pago".
+export async function createRebillOrderPlan(
+  plan: BillingPlan, order: { id: string; tenantId: number; amountArs: number; months: number }, gymName: string,
+): Promise<string> {
+  const name = rebillOrderPlanName(plan, gymName);
+  const created = await rebillRequest('plans', 'POST', {
+    name: [{ language: 'es', text: name }],
+    frequency: frequencyFor(order.months),
+    prices: [{ amount: order.amountArs, currency: 'ARS', isDefault: true }],
+    metadata: { gymhourPlanCode: plan.code, gymhourOrderId: order.id, gymhourTenantId: String(order.tenantId) },
+  });
+  const result = created.data?.plan ?? created.data ?? created.plan ?? created;
+  // El nombre solo se controla hasta el nivel: si Rebill ajusta el nombre del gimnasio, el plan sigue siendo válido.
+  if (!/^(test_)?pln_[\w-]+$/.test(String(result.id ?? '')) || !planNameMatches(planNameText(result), plan)
+    || !recurringPlanMatches(result, order.amountArs, order.months)) {
+    logInvalidPlan(result);
+    throw new Error('REBILL_PLAN_CREATION_INVALID');
+  }
+  return String(result.id);
 }
 
 export async function fetchRebillPayment(id: string): Promise<RebillPayment> {
@@ -115,25 +188,85 @@ export async function fetchRebillPayment(id: string): Promise<RebillPayment> {
   };
 }
 
+const PAGE_SIZE = 20;
+
 // Los pagos más recientes de un cliente, buscados por su email.
 async function searchPaymentRecords(email: string): Promise<any[]> {
   const body = await rebillRequest('payments/search', 'POST', {
-    search: email, pagination: { limit: 20, offset: 0, sort: 'created_at', order: 'DESC' },
+    search: email, pagination: { limit: PAGE_SIZE, offset: 0, sort: 'created_at', order: 'DESC' },
   });
   return Array.isArray(body.records) ? body.records : [];
 }
 
-// Con transferencia, el checkout avisa al generar el QR, sin el ID del pago: se busca por la orden o el cambio de plan.
-export async function findRebillPaymentIdByMetadata(
-  key: 'gymhourOrderId' | 'gymhourPlanChangeId', value: string, email: string,
-): Promise<string | null> {
-  const matches = (await searchPaymentRecords(email)).filter((item: any) => item?.metadata?.[key] === value);
-  const payment = matches.find((item: any) => item.status === 'approved') ?? matches[0];
-  return /^(test_)?pay_[\w-]+$/.test(String(payment?.id ?? '')) ? String(payment.id) : null;
+// Un pago tal como lo lista la búsqueda. Sirve para encontrarlo: antes de acreditar, siempre se vuelve a
+// consultar con fetchRebillPayment.
+export type RebillPaymentRecord = {
+  id: string;
+  status: string;
+  subscriptionId: string | null;
+  orderId: string | null;
+  changeId: string | null;
+  createdAt: Date | null;
+};
+
+function paymentRecord(item: any): RebillPaymentRecord | null {
+  if (!/^(test_)?pay_[\w-]+$/.test(String(item?.id ?? ''))) return null;
+  const subscriptionId = item.subscriptionId ?? item.subscription?.id;
+  const createdAt = new Date(item.createdAt ?? item.created_at ?? NaN);
+  const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+  return {
+    id: String(item.id), status: String(item.status ?? ''),
+    subscriptionId: typeof subscriptionId === 'string' ? subscriptionId : null,
+    orderId: typeof metadata.gymhourOrderId === 'string' ? metadata.gymhourOrderId : null,
+    changeId: typeof metadata.gymhourPlanChangeId === 'string' ? metadata.gymhourPlanChangeId : null,
+    createdAt: Number.isFinite(createdAt.getTime()) ? createdAt : null,
+  };
 }
 
-// IDs de los pagos recientes de un cliente, para la conciliación diaria. La búsqueda es por texto: puede
-// traer pagos de otros clientes o de otras suscripciones. Quien la usa vuelve a consultar cada pago.
+// Hasta 100 páginas (2000 pagos). Si la ventana tiene más, se corta con un error en lugar de dar por
+// buscado lo que no se leyó.
+const MAX_SEARCH_PAGES = 100;
+
+// Todos los pagos de la cuenta de Rebill desde una fecha, del más nuevo al más viejo. No filtra por cliente:
+// los pagos de Gymhour se identifican por la orden o el cambio de plan que lleva su metadata, nunca por el
+// email, porque en el checkout el admin puede usar cualquiera.
+export async function listRebillPaymentsSince(since: Date): Promise<RebillPaymentRecord[]> {
+  const found = new Map<string, RebillPaymentRecord>();
+  for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
+    const body = await rebillRequest('payments/search', 'POST', {
+      pagination: { limit: PAGE_SIZE, offset: page * PAGE_SIZE, sort: 'created_at', order: 'DESC' },
+    });
+    const records = (Array.isArray(body.records) ? body.records : []).map(paymentRecord);
+    // Si entra un pago nuevo mientras se pagina, la página siguiente repite uno: no se saltea ninguno.
+    for (const record of records) if (record && !found.has(record.id)) found.set(record.id, record);
+    const oldest = records[records.length - 1]?.createdAt;
+    if (records.length < PAGE_SIZE || (oldest && oldest < since)) {
+      return [...found.values()].filter(record => !record.createdAt || record.createdAt >= since);
+    }
+  }
+  throw new Error('REBILL_PAYMENT_SEARCH_TOO_LONG');
+}
+
+// El pago de una orden o de un cambio de plan entre los pagos listados: el aprobado si hay uno (el admin
+// pudo generar otra transferencia después de que venciera la primera) o el más reciente.
+export function pickRebillPaymentByMetadata(
+  records: RebillPaymentRecord[], key: 'gymhourOrderId' | 'gymhourPlanChangeId', value: string,
+): string | null {
+  const matches = records.filter(record => (key === 'gymhourOrderId' ? record.orderId : record.changeId) === value);
+  return (matches.find(record => record.status === 'approved') ?? matches[0])?.id ?? null;
+}
+
+// Con transferencia, el checkout avisa al generar el QR, sin el ID del pago: se busca por la orden o el
+// cambio de plan entre los pagos creados desde que se inició.
+export async function findRebillPaymentIdByMetadata(
+  key: 'gymhourOrderId' | 'gymhourPlanChangeId', value: string, since: Date,
+): Promise<string | null> {
+  return pickRebillPaymentByMetadata(await listRebillPaymentsSince(since), key, value);
+}
+
+// IDs de los pagos recientes de un cliente, para buscar las renovaciones de una suscripción con el email de
+// quien la pagó. La búsqueda es por texto: puede traer pagos de otros clientes o de otras suscripciones.
+// Quien la usa vuelve a consultar cada pago.
 export async function searchRebillPaymentIds(email: string): Promise<Array<{ id: string; subscriptionId: string | null }>> {
   return (await searchPaymentRecords(email))
     .filter((item: any) => /^(test_)?pay_[\w-]+$/.test(String(item?.id ?? '')))
@@ -150,18 +283,20 @@ export async function fetchRebillSubscription(id: string) {
   const plan = typeof subscription.plan === 'object' && subscription.plan !== null ? subscription.plan : null;
   const planId = subscription.planId ?? (typeof subscription.plan === 'string' ? subscription.plan : plan?.id) ?? null;
   // The stored plan is authoritative for the recurring amount and cadence.
-  const orderId = subscription.metadata?.gymhourOrderId ?? plan?.metadata?.gymhourOrderId;
   const planBody = typeof planId === 'string' && /^(test_)?pln_[\w-]+$/.test(planId)
     ? await rebillGet(`plans/${encodeURIComponent(planId)}`) : null;
   const storedPlan = planBody?.data?.plan ?? planBody?.data ?? planBody?.plan ?? planBody;
+  // La orden de Gymhour a la que pertenece: la lleva el plan de la compra con que se pagó.
+  const orderId = subscription.metadata?.gymhourOrderId ?? storedPlan?.metadata?.gymhourOrderId ?? plan?.metadata?.gymhourOrderId;
+  const planCode = storedPlan?.metadata?.gymhourPlanCode;
   return {
     id: String(subscription.id ?? ''),
     planId,
     customerId: subscription.customerId ?? subscription.customer?.id ?? null,
     status: String(subscription.status ?? ''),
-    orderId: orderId ?? storedPlan?.metadata?.gymhourOrderId ?? null,
-    planName: storedPlan?.name?.find?.((name: any) => name.language === 'es')?.text
-      ?? storedPlan?.name?.[0]?.text ?? plan?.name?.[0]?.text ?? null,
+    orderId: typeof orderId === 'string' ? orderId : null,
+    planCode: typeof planCode === 'string' ? planCode : null,
+    planName: planNameText(storedPlan) ?? planNameText(plan),
     terms: subscriptionTerms(subscription, null),
     planTerms: subscriptionTerms(storedPlan, storedPlan),
   };
@@ -184,18 +319,18 @@ function subscriptionTerms(subscription: any, plan: any): SubscriptionTerms | nu
   return { amount, currency, period: frequency.period, count, repetitions };
 }
 
+// La suscripción cobra lo que corresponde al plan: importe, moneda y frecuencia, en la suscripción y en el
+// plan guardado, sin fin, y con un plan de Gymhour de ese nivel (el compartido o el de una compra).
 export function rebillSubscriptionMatchesOrder(
-  subscription: { terms: SubscriptionTerms | null; planTerms: SubscriptionTerms | null; planName: string | null },
+  subscription: { terms: SubscriptionTerms | null; planTerms: SubscriptionTerms | null; planName: string | null; planCode?: string | null },
   order: { amountArs: number; months: number; planCode: string },
 ): boolean {
   const expected = ALL_BILLING_PLANS.find(plan => plan.code === order.planCode);
   if (!expected) return false;
-  const matches = (terms: SubscriptionTerms | null) => Boolean(terms
-    && terms.amount === order.amountArs && terms.currency === 'ARS'
-    && ((terms.period === 'month' && terms.count === order.months)
-      || (order.months === 12 && terms.period === 'year' && terms.count === 1)));
-  return matches(subscription.terms) && matches(subscription.planTerms)
-    && subscription.planTerms?.repetitions === null && subscription.planName === rebillPlanName(expected);
+  return termsMatch(subscription.terms, order.amountArs, order.months)
+    && termsMatch(subscription.planTerms, order.amountArs, order.months)
+    && subscription.planTerms?.repetitions === null && planNameMatches(subscription.planName, expected)
+    && (!subscription.planCode || subscription.planCode === expected.code);
 }
 
 export function validRebillSignature(raw: Buffer | undefined, signature: unknown, secret = process.env.REBILL_SIGNING_SECRET): boolean {

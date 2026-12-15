@@ -15,7 +15,7 @@ const db = vi.hoisted(() => {
 });
 const rebill = vi.hoisted(() => ({
   fetchRebillPayment: vi.fn(), fetchRebillSubscription: vi.fn(), findOrCreateRebillPlan: vi.fn(), findRebillPaymentIdByMetadata: vi.fn(),
-  rebillSubscriptionMatchesOrder: vi.fn(), validRebillSignature: vi.fn(),
+  rebillSubscriptionMatchesOrder: vi.fn(), validRebillSignature: vi.fn(), createRebillOrderPlan: vi.fn(),
 }));
 const subscription = vi.hoisted(() => ({
   cancelTenantSubscriptions: vi.fn(), collectAfterCardUpdate: vi.fn(), liveSubscriptionOrders: vi.fn(),
@@ -108,6 +108,50 @@ describe('compra con una suscripción de tarjeta sin resolver', () => {
   });
 });
 
+describe('compra con tarjeta', () => {
+  beforeEach(() => {
+    db.tenant.findUniqueOrThrow.mockResolvedValue({ id: 7, name: 'Gym Norte', billingCreditArs: 0, paidUntil: null });
+    db.tenantBillingOrder.create.mockResolvedValue({ id: 'order_card', tenantId: 7, amountArs: 49999, months: 1, rebillPlanId: null });
+    db.tenantBillingOrder.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  it('prepara un plan de Rebill propio de la orden, con el nombre del gimnasio, y lo reutiliza', async () => {
+    rebill.createRebillOrderPlan.mockResolvedValue('test_pln_order');
+    const res = response();
+    await createOrder(orderRequest({ method: 'CARD' }), res);
+    expect(rebill.createRebillOrderPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'ESSENTIAL_MONTHLY' }), expect.objectContaining({ id: 'order_card' }), 'Gym Norte');
+    expect(db.tenantBillingOrder.updateMany).toHaveBeenCalledWith({ where: { id: 'order_card', rebillPlanId: null }, data: { rebillPlanId: 'test_pln_order' } });
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ planId: 'test_pln_order' }));
+    expect(rebill.findOrCreateRebillPlan).not.toHaveBeenCalled();
+
+    // Si vuelve a abrir el pago, la orden pendiente ya tiene su plan: no se crea otro.
+    vi.clearAllMocks();
+    db.tenantBillingOrder.findFirst.mockResolvedValue({ id: 'order_card', tenantId: 7, amountArs: 49999, months: 1, rebillPlanId: 'test_pln_order' });
+    const again = response();
+    await createOrder(orderRequest({ method: 'CARD' }), again);
+    expect(again.status).toHaveBeenCalledWith(200);
+    expect(again.json).toHaveBeenCalledWith(expect.objectContaining({ planId: 'test_pln_order' }));
+    expect(rebill.createRebillOrderPlan).not.toHaveBeenCalled();
+  });
+
+  it('solo retoma la compra pendiente si el importe sigue siendo el mismo', async () => {
+    rebill.createRebillOrderPlan.mockResolvedValue('test_pln_order');
+    await createOrder(orderRequest({ method: 'CARD' }), response());
+    expect(db.tenantBillingOrder.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      status: 'PENDING', method: 'CARD', planCode: 'ESSENTIAL_MONTHLY', amountArs: 49999, creditUsedArs: 0, months: 1,
+    }) }));
+  });
+
+  it('si Rebill no crea el plan, no inicia el pago', async () => {
+    rebill.createRebillOrderPlan.mockRejectedValue(new Error('REBILL_LOOKUP_500'));
+    const res = response();
+    await createOrder(orderRequest({ method: 'CARD' }), res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(db.tenantBillingOrder.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('transferencia sin ID de pago en el navegador', () => {
   const transferOrder = {
     id: 'order_t', tenantId: 7, method: 'TRANSFER', status: 'PENDING', planCode: 'ESSENTIAL_MONTHLY', amountArs: 49999, months: 1,
@@ -124,7 +168,8 @@ describe('transferencia sin ID de pago en el navegador', () => {
   it('responde pendiente mientras Rebill no tiene el pago', async () => {
     rebill.findRebillPaymentIdByMetadata.mockResolvedValue(null);
     const res = await confirm();
-    expect(rebill.findRebillPaymentIdByMetadata).toHaveBeenCalledWith('gymhourOrderId', 'order_t', 'admin@example.com');
+    // Se busca por la orden entre los pagos creados desde que se inició, no por el email del admin.
+    expect(rebill.findRebillPaymentIdByMetadata).toHaveBeenCalledWith('gymhourOrderId', 'order_t', transferOrder.createdAt);
     expect(res.status).toHaveBeenCalledWith(202);
     expect(rebill.fetchRebillPayment).not.toHaveBeenCalled();
   });
@@ -144,6 +189,19 @@ describe('transferencia sin ID de pago en el navegador', () => {
     }));
     expect(res.json).toHaveBeenCalledWith({ paidUntil: new Date('2026-12-04T00:19:30.000Z') });
     expect(notify.notifyPurchaseConfirmed).toHaveBeenCalledWith(7, 'ESSENTIAL_MONTHLY', new Date('2026-12-04T00:19:30.000Z'));
+  });
+
+  it('acredita aunque el admin haya pagado con otro email: el pago se identifica por la orden', async () => {
+    rebill.findRebillPaymentIdByMetadata.mockResolvedValue('test_pay_t');
+    rebill.fetchRebillPayment.mockResolvedValue({
+      id: 'test_pay_t', status: 'approved', amount: 49999, currency: 'ARS', orderId: 'order_t',
+      subscriptionId: null, customerEmail: 'personal@otro-mail.test', createdAt: new Date('2026-11-04T00:19:30.000Z'),
+    });
+    db.tenantBillingOrder.updateMany.mockResolvedValue({ count: 1 });
+    db.tenant.updateMany.mockResolvedValue({ count: 1 });
+    const res = await confirm();
+    expect(res.json).toHaveBeenCalledWith({ paidUntil: new Date('2026-12-04T00:19:30.000Z') });
+    expect(db.user.findFirst).not.toHaveBeenCalled();
   });
 
   it('rechaza un pago encontrado que pertenece a otra orden', async () => {

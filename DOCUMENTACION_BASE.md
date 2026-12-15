@@ -222,13 +222,13 @@ Código en `src/services/rebill.service.ts`, `src/services/tenantSubscription.se
 
 | Modelo | Para qué |
 |--------|----------|
-| `TenantBillingOrder` | Compra de un plan. `status`: `PENDING`, `PAID`, `REJECTED`. La orden pagada más reciente define el plan vigente, y las renovaciones actualizan esa misma fila. También guarda `cancelledAt`, `cancelReason` y `pausedBySuspensionAt`. |
+| `TenantBillingOrder` | Compra de un plan. `status`: `PENDING`, `PAID`, `REJECTED`. La orden pagada más reciente define el plan vigente, y las renovaciones actualizan esa misma fila. También guarda `cancelledAt`, `cancelReason`, `pausedBySuspensionAt` y, con tarjeta, `rebillPlanId` (el plan de Rebill propio de la compra, único). |
 | `TenantPlanChange` | Cambio de plan dentro de un período. `status`: `PENDING`, `PAYMENT_CONFIRMED`, `APPLIED`, `FAILED`. Uno por orden y período. |
 | `RebillWebhookEvent` | Idempotencia por `logId` del webhook. |
 | `RebillProcessedPayment` | Evita acreditar dos veces el mismo pago. |
 | `Tenant.paidUntil`, `billingGraceUntil`, `billingCreditArs` | Vencimiento del acceso, fin de la tolerancia y saldo a favor. |
 
-Los planes se buscan en Rebill por nombre y se crean si faltan (`findOrCreateRebillPlan`); no hay IDs configurados. Los importes son pesos enteros.
+Cada compra con tarjeta tiene su propio plan en Rebill (`createRebillOrderPlan`), llamado "Gymhour Esencial Mensual · Nombre del gimnasio" y con `metadata.gymhourOrderId`: así la suscripción se vincula a la orden sin depender del email con que se pague. Los cambios de plan usan los planes compartidos de cada nivel, que se buscan en Rebill por nombre y se crean si faltan (`findOrCreateRebillPlan`); no hay IDs configurados. Los importes son pesos enteros. Ver `gymhour-backend/BILLING_REBILL.md`, "Cómo se identifica cada pago".
 
 ### Compra con tarjeta
 
@@ -238,7 +238,7 @@ sequenceDiagram
     participant G as API Gymhour
     participant R as Rebill
     A->>G: POST /billing/orders {planCode, CARD}
-    G->>R: Busca o crea el plan
+    G->>R: Crea el plan de la orden (una vez por orden)
     G-->>A: Orden PENDING + planId
     A->>R: Paga en rebill-checkout (plan-id)
     R-->>A: paymentId + subscriptionId
@@ -255,7 +255,7 @@ sequenceDiagram
 `confirm-card` solo habilita si Rebill confirma todo esto:
 
 - Pago `approved`, por el importe de la orden, en ARS, posterior a la creación de la orden.
-- El email del comprador es el del admin logueado.
+- La suscripción se creó con el plan propio de esa orden (`metadata.gymhourOrderId`). El email del comprador no cuenta.
 - La suscripción coincide en importe, frecuencia y nombre del plan, sin repeticiones limitadas.
 
 ### Compra por transferencia
@@ -263,7 +263,7 @@ sequenceDiagram
 1. `POST /billing/orders` con `TRANSFER`. Si hay saldo a favor, se descuenta del importe.
 2. `<rebill-checkout>` muestra el pago único, con `metadata.gymhourOrderId`.
 3. Rebill avisa al navegador cuando genera el QR (`status: pending_customer_charge`), antes de que exista el pago y sin su ID. El modal deja el QR visible y muestra "Ya transferí, verificar ahora".
-4. `POST /billing/orders/:id/confirm-transfer` se llama sin `paymentId`, con el botón o cada 15 segundos durante 10 minutos. Estas verificaciones tienen su propio límite de pedidos (120 cada 15 minutos), aparte del general de `/billing` (30). El backend busca el pago en Rebill (`POST /v3/payments/search` con el email del admin) y lo identifica por `metadata.gymhourOrderId`. Si todavía no existe, responde `202`. Si existe sin acreditar, responde `202` y guarda el `paymentId`.
+4. `POST /billing/orders/:id/confirm-transfer` se llama sin `paymentId`, con el botón o cada 15 segundos durante 10 minutos. Estas verificaciones tienen su propio límite de pedidos (120 cada 15 minutos), aparte del general de `/billing` (30). El backend lista los pagos de la cuenta de Rebill creados desde la orden (`POST /v3/payments/search` sin texto, sin filtrar por email) y lo identifica por `metadata.gymhourOrderId`. Si todavía no existe, responde `202`. Si existe sin acreditar, responde `202` y guarda el `paymentId`.
 5. El webhook también acredita, aunque el navegador esté cerrado.
 6. No hay renovación: al vencer vuelve a aparecer el modal.
 
@@ -279,7 +279,7 @@ Al confirmarse una compra, con tarjeta o transferencia, el modal muestra "Pago c
 | `subscription.updated` | Con `cardUpdated: true` | Si el gimnasio está `ACTIVE` con `paidUntil` vencido, intenta cobrar enseguida. No toca el estado guardado. Si falla, responde `500` y Rebill reintenta. |
 | `subscription.updated` | Resto | Guarda `rebillSubscriptionStatus` en la orden. En `paused`, `cancelled` o `finished` borra la tolerancia. Si pasa a `paused` por falta de pago, avisa por mail. |
 | `payment.created` o `payment.updated`, sin suscripción | Aprobado, con `gymhourPlanChangeId` | Confirma y aplica el cambio de plan |
-| `payment.created` o `payment.updated`, sin suscripción | Aprobado, con `gymhourOrderId`, de una transferencia pendiente y email de un admin | Acredita la orden |
+| `payment.created` o `payment.updated`, sin suscripción | Aprobado, con `gymhourOrderId` de una transferencia pendiente y su importe | Acredita la orden |
 | `payment.created`, con suscripción | Orden `PAID`, pago aprobado y distinto del primero | Renovación: `paidUntil` = mayor entre `paidUntil` y fecha del pago, más un período, y `billingGraceUntil` = `paidUntil` + 48 horas. Si había una baja programada, la orden pasa a Esencial. Avisa por mail. |
 | `payment.created`, con suscripción | Pago rechazado | Se registra y responde `204`. Rebill reintenta con un pago nuevo. Avisa por mail una vez por período (`failureNotifiedUntil`). |
 | `payment.created`, con suscripción | Ninguna orden tiene esa suscripción | Si el pago está aprobado, lo guarda en `RebillUnlinkedPayment` para vincularlo desde el backoffice. Si Rebill no responde, `500` y reintenta. |
@@ -321,10 +321,10 @@ Mientras haya una suscripción sin terminar y el acceso esté vencido o en toler
 
 ### Pagos con tarjeta sin vincular
 
-El vínculo con la suscripción se crea en `confirm-card`, que depende del navegador. Si no se completa, el webhook del primer pago no encuentra la orden y lo guarda en `RebillUnlinkedPayment`. Si el webhook llega antes que la confirmación y esta se completa después, `activateCardOrder` lo marca como vinculado.
+El vínculo con la suscripción se crea en `confirm-card`, que depende del navegador. Si no se completa, el webhook del primer pago no encuentra la orden y lo guarda en `RebillUnlinkedPayment`, y `resolveUnlinkedSubscription` la vincula sola a la orden que nombra su plan. Si el webhook llega antes que la confirmación y esta se completa después, `activateCardOrder` lo marca como vinculado. Al backoffice llegan solo los casos que no se pueden vincular solos: plan compartido (compras anteriores a los planes por compra), cobro que no coincide con la orden u orden ya pagada. Si Rebill no devuelve la metadata del plan, la orden se busca por `rebillPlanId`. Una suscripción de la cuenta con un plan que no es de Gymhour se marca como ignorada y nunca se cancela; la cancelación a los 7 días aplica solo a planes de Gymhour.
 
 - **Backoffice:** el dashboard avisa cuántos hay, y la página "Pagos sin vincular" lista uno por suscripción. La sugerencia es una orden `CARD PENDING` del mismo importe, creada antes del pago, de un gimnasio donde el email del pago es `ADMIN`. Si no hay sugerencia, el operador busca el gimnasio.
-- **Vincular:** `POST /platform/billing/unlinked-payments/:id/link` con la orden, motivo y MFA. Valida contra Rebill con `cardPaymentMatchesOrder` (todo lo de `confirm-card` menos el email) y activa con `activateCardOrder`. Si la suscripción ya tenía renovaciones sin acreditar, las acredita en orden. Audita `TENANT_PAYMENT_LINK` y avisa por mail.
+- **Vincular:** `POST /platform/billing/unlinked-payments/:id/link` con la orden, motivo y MFA. Valida contra Rebill con `cardPaymentMatchesOrder` (todo lo de `confirm-card`, pero acepta una suscripción con el plan compartido; nunca una cuyo plan nombra otra orden) y activa con `activateCardOrder`. Si la suscripción ya tenía renovaciones sin acreditar, las acredita en orden. Audita `TENANT_PAYMENT_LINK` y avisa por mail.
 - **Admin:** si su última orden es de tarjeta, está pendiente y tiene menos de 24 horas, el modal avisa "¿Ya pagaste con tarjeta?" antes de que pague de nuevo.
 
 Hasta que se vincula, cancelar, suspender y eliminar no alcanzan a esa suscripción.
@@ -704,6 +704,7 @@ En Rebill hay que crear un webhook HTTPS a `/billing/webhooks/rebill` con `payme
 | `20261119000100_late_fee` | Recargo en `TenantSettings`, y `Cuota.recargo` y `referenciaPago` | Ninguno: sin recargo por defecto |
 | `20261119000200_mercadopago_payments` | `MercadoPagoAccount`, `MercadoPagoOAuthState`, `CuotaPago` y `MercadoPagoPendingNotification` | Ninguno |
 | `20261119000300_mercadopago_debits` | `DebitoAutomatico` | Ninguno |
+| `20261215000100_rebill_order_plans` | `TenantBillingOrder.rebillPlanId`, con índice único | Ninguno. Las compras pendientes reciben su plan la próxima vez que el admin abre el pago. |
 
 Las migraciones se aplican a mano: Railway no tiene pre-deploy. Hasta `20261110000100` están aplicadas en producción. Las tres de cobros a socios, de la rama `feature-mercadopago`, todavía no: son aditivas y se pueden aplicar justo antes del merge.
 
@@ -755,8 +756,8 @@ Surgen de leer el código, sin ejecutarlo. Los marcados **a verificar** dependen
 
 ### Prioridad alta
 
-**1. Primer pago con tarjeta sin vincular. Mitigado.**
-Si el navegador no completa `confirm-card`, el pago sigue sin vincularse solo, pero ya no se pierde: queda en "Pagos sin vincular" del backoffice, y el admin ve un aviso antes de volver a pagar. El gimnasio queda bloqueado hasta que un operador lo vincula. La solución automática (ID de orden en el checkout) sigue pendiente de decidir con Pedro.
+**1. Primer pago con tarjeta sin vincular. Resuelto, a verificar en sandbox.**
+Cada compra con tarjeta cobra con un plan propio de la orden, y la suscripción se vincula sola por el ID de la orden, aunque el navegador no confirme y aunque el admin pague con otro email. Transferencias y ajustes se buscan por su referencia, sin email. Falta confirmar en sandbox que `GET /v3/plans/:id` devuelve la metadata del plan y que `POST /v3/payments/search` sin `search` lista los pagos de la cuenta (ver `BILLING_REBILL.md`, "Verificación antes de producción").
 
 **2. Cobro inmediato al cambiar la tarjeta. A verificar.**
 `collectAfterCardUpdate` sigue la documentación de Rebill para reactivar con `nextChargeDate` = hoy, pero no se probó en sandbox.
@@ -836,7 +837,10 @@ Falta probarlos en sandbox y aplicar la migración.
 - [ ] Sandbox: transferencia acreditada con el navegador cerrado.
 - [ ] Sandbox: subir a Pro, programar la baja, cancelarla, y renovación que aplica la baja.
 - [ ] Sandbox: subir a Pro pagando por transferencia.
-- [ ] Sandbox: primer pago con tarjeta sin confirmar, que aparece en "Pagos sin vincular" y se vincula.
+- [ ] Sandbox: primer pago con tarjeta sin confirmar, que se vincula solo por el plan de la orden.
+- [ ] Sandbox: compra con tarjeta y transferencia pagadas con un email distinto al de la cuenta.
+- [ ] Sandbox: `GET /v3/plans/:id` devuelve la metadata del plan de la compra, y `POST /v3/payments/search` sin `search` lista los pagos de la cuenta con `createdAt` y `metadata`.
+- [ ] `20261215000100_rebill_order_plans` aplicada a mano en producción antes del deploy.
 - [ ] Mails de compra, renovación, cobro fallido, pausa y cancelación, con un admin de email real.
 
 ## 17. Documentación y código desactualizados

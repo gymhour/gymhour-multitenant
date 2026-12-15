@@ -190,22 +190,23 @@ export async function completeDowngradeCancellation(changeId: string, order: Ten
   if (!completed.count) throw new Error('CANCELLATION_STATE_CHANGED');
 }
 
-export async function confirmPaidPlanChangePayment(changeId: string, paymentId: string, email: string) {
+// El ajuste proporcional se identifica por la referencia del cambio que Gymhour guardó en el pago, no por el
+// email con que se pagó: solo puede confirmar el cambio que nombra, con su importe.
+export async function confirmPaidPlanChangePayment(changeId: string, paymentId: string) {
   const change = await systemPrisma.tenantPlanChange.findUnique({ where: { id: changeId } });
   if (!change || change.amountArs <= 0 || change.status === 'FAILED') throw new Error('PLAN_CHANGE_NOT_FOUND');
   if (change.status === 'APPLIED') return;
   if (change.status === 'PENDING') {
-    const [order, tenant, admin, payment] = await Promise.all([
+    const [order, tenant, payment] = await Promise.all([
       systemPrisma.tenantBillingOrder.findUnique({ where: { id: change.orderId } }),
       systemPrisma.tenant.findUnique({ where: { id: change.tenantId } }),
-      systemPrisma.user.findFirst({ where: { tenantId: change.tenantId, role: 'ADMIN', email: email.toLowerCase() } }),
       fetchRebillPayment(paymentId),
     ]);
-    if (!order || !tenant || !admin || order.planCode !== change.fromPlanCode
+    if (!order || !tenant || order.planCode !== change.fromPlanCode
       || change.periodEnd.getTime() !== tenant.paidUntil?.getTime()
       || payment.id !== paymentId || payment.status !== 'approved' || payment.amount !== change.amountArs
       || payment.currency !== 'ARS' || payment.changeId !== change.id || payment.subscriptionId
-      || payment.customerEmail !== email.toLowerCase() || payment.createdAt < change.createdAt) {
+      || !Number.isFinite(payment.createdAt.getTime()) || payment.createdAt < change.createdAt) {
       throw new Error('PLAN_CHANGE_PAYMENT_NOT_VERIFIED');
     }
     await systemPrisma.$transaction(async tx => {
@@ -285,7 +286,7 @@ export async function confirmPlanChange(req: Request, res: Response): Promise<vo
     let paymentId = String(req.body?.paymentId ?? '');
     // Con transferencia, el navegador no recibe el ID del pago: se busca en Rebill por el cambio de plan.
     if (!paymentId) {
-      try { paymentId = await findRebillPaymentIdByMetadata('gymhourPlanChangeId', change.id, req.user!.email.toLowerCase()) ?? ''; }
+      try { paymentId = await findRebillPaymentIdByMetadata('gymhourPlanChangeId', change.id, change.createdAt) ?? ''; }
       catch { res.status(503).json({ message: 'No pudimos consultar Rebill. Intentá de nuevo en unos minutos.' }); return; }
       if (!paymentId) {
         res.status(202).json({ changeId: change.id, status: 'PENDING', message: 'Todavía no recibimos la transferencia. Si ya la hiciste, puede demorar unos minutos.' });
@@ -293,7 +294,7 @@ export async function confirmPlanChange(req: Request, res: Response): Promise<vo
       }
     }
     if (!/^(test_)?pay_[\w-]+$/.test(paymentId)) { res.status(400).json({ message: 'Pago inválido.' }); return; }
-    try { await confirmPaidPlanChangePayment(change.id, paymentId, req.user!.email); }
+    try { await confirmPaidPlanChangePayment(change.id, paymentId); }
     catch { res.status(202).json({ changeId: change.id, message: 'Estamos verificando el pago y el nuevo plan. Reintentá en unos instantes sin volver a pagar.' }); return; }
     res.json({ status: 'APPLIED' }); return;
   }

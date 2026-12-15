@@ -1,15 +1,14 @@
 import type { Request, Response } from 'express';
 import { systemPrisma } from '../models/Prisma.js';
 import { BILLING_CATALOG, BILLING_TIERS, billingOfferForActiveStudentCount } from '../services/billingCatalog.service.js';
-import { fetchRebillPayment, fetchRebillSubscription, findOrCreateRebillPlan, findRebillPaymentIdByMetadata, validRebillSignature, type RebillPayment } from '../services/rebill.service.js';
+import { fetchRebillPayment, fetchRebillSubscription, findRebillPaymentIdByMetadata, validRebillSignature, type RebillPayment } from '../services/rebill.service.js';
 import {
-  TRANSFER_FAILED_STATUSES, creditTransferOrder, payerIsTenantAdmin, processRenewalPayment, releaseFailedTransfer,
-  transferPaymentBelongsToOrder,
+  TRANSFER_FAILED_STATUSES, creditTransferOrder, processRenewalPayment, releaseFailedTransfer, transferPaymentBelongsToOrder,
 } from '../services/rebillPayments.service.js';
 import { recordUnlinkedPayment, resolveUnlinkedSubscription, type OrphanResult } from '../services/rebillOrphans.service.js';
 import { tenantBillingTier } from '../services/tenantBilling.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
-import { activateCardOrder, cardPaymentMatchesOrder } from '../services/cardOrder.service.js';
+import { activateCardOrder, cardPaymentIsForOrder, ensureRebillOrderPlan, logCardMismatch } from '../services/cardOrder.service.js';
 import { notifyPurchaseConfirmed, notifySubscriptionPaused } from '../services/billingNotifications.service.js';
 import { cancelTenantSubscriptions, collectAfterCardUpdate, liveSubscriptionOrders } from '../services/tenantSubscription.service.js';
 import { confirmPaidPlanChangePayment } from './billingChange.Controller.js';
@@ -74,27 +73,35 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
       message: 'Este gimnasio tiene una suscripción con tarjeta. Actualizá la tarjeta o confirmá que querés reemplazarla.' });
     return;
   }
-  let planId: string | null = null;
-  if (method === 'CARD') {
-    try { planId = await findOrCreateRebillPlan(plan); }
-    catch { res.status(503).json({ message: 'No pudimos preparar la suscripción en Rebill. Intentá de nuevo.' }); return; }
-  }
   // Se cancela antes de iniciar el pago nuevo para que no queden dos débitos activos.
   if (hasLiveSubscription) {
     try { await cancelTenantSubscriptions(req.user!.tenantId, 'Reemplazada por una nueva compra', req.user!.email); }
     catch { res.status(503).json({ message: 'No pudimos cancelar la suscripción anterior. Intentá de nuevo.' }); return; }
   }
-  const pending = await systemPrisma.tenantBillingOrder.findFirst({ where: {
-    tenantId: req.user!.tenantId, status: 'PENDING', method, planCode: plan.code,
-    ...(method === 'TRANSFER' ? { rebillPaymentId: null } : {}),
-  }, orderBy: { createdAt: 'desc' } });
   const tenant = await systemPrisma.tenant.findUniqueOrThrow({ where: { id: req.user!.tenantId } });
   const creditUsedArs = method === 'TRANSFER' ? Math.min(tenant.billingCreditArs, plan.amountArs - 1) : 0;
+  // Se retoma la compra pendiente del mismo plan solo si el importe sigue siendo el mismo: si cambió el precio
+  // o el saldo a favor, se cobra el importe de hoy con una orden nueva.
+  const pending = await systemPrisma.tenantBillingOrder.findFirst({ where: {
+    tenantId: req.user!.tenantId, status: 'PENDING', method, planCode: plan.code,
+    amountArs: plan.amountArs - creditUsedArs, creditUsedArs, months: plan.months,
+    ...(method === 'TRANSFER' ? { rebillPaymentId: null } : {}),
+  }, orderBy: { createdAt: 'desc' } });
   const order = pending ?? await systemPrisma.tenantBillingOrder.create({ data: {
     tenantId: req.user!.tenantId, planCode: plan.code, method,
     amountArs: plan.amountArs - creditUsedArs, creditUsedArs, months: plan.months,
   } });
-  res.status(pending ? 200 : 201).json({ order, planId });
+  // Con tarjeta, el checkout cobra con un plan propio de esta orden: la suscripción queda vinculada a la orden
+  // por su ID, pague el admin con el email que pague.
+  let planId: string | null = null;
+  if (method === 'CARD') {
+    try { planId = await ensureRebillOrderPlan(order, plan, tenant.name); }
+    catch (error) {
+      console.error('[billing/orders] plan de Rebill de la orden', order.id, error);
+      res.status(503).json({ message: 'No pudimos preparar la suscripción en Rebill. Intentá de nuevo.' }); return;
+    }
+  }
+  res.status(pending ? 200 : 201).json({ order: { ...order, rebillPlanId: planId ?? order.rebillPlanId }, planId });
 }
 
 // El navegador confirma una suscripción que no se puede vincular a esta orden. Si Rebill la cobró, se guarda
@@ -138,11 +145,9 @@ export async function confirmCard(req: Request, res: Response): Promise<void> {
   const [payment, subscription] = await Promise.all([
     fetchRebillPayment(paymentId), fetchRebillSubscription(subscriptionId),
   ]);
-  // El pago lo tiene que haber hecho un admin del gimnasio: quien confirma u otro admin.
-  const payerIsAdmin = payment.customerEmail === req.user!.email.toLowerCase()
-    || await payerIsTenantAdmin(order.tenantId, payment.customerEmail);
-  if (payment.id !== paymentId || subscription.id !== subscriptionId
-    || !cardPaymentMatchesOrder(order, payment, subscription) || !payerIsAdmin) {
+  // Se habilita si Rebill confirma el cobro con el plan propio de esta orden. El email con que se pagó no cuenta.
+  if (payment.id !== paymentId || subscription.id !== subscriptionId || !cardPaymentIsForOrder(order, payment, subscription)) {
+    if (payment.id === paymentId && subscription.id === subscriptionId) logCardMismatch('billing/confirm-card', order, payment, subscription);
     const outcome = payment.id === paymentId ? await settleUnconfirmedSubscription(payment, subscriptionId) : 'NOTHING';
     if (outcome === 'LINKED') {
       // Le correspondía otra compra pendiente del gimnasio: quedó vinculada a esa.
@@ -152,7 +157,7 @@ export async function confirmCard(req: Request, res: Response): Promise<void> {
     if (outcome === 'DUPLICATE_CANCELLED') { res.status(409).json({ code: 'DUPLICATE_SUBSCRIPTION', message: DUPLICATE_MESSAGE }); return; }
     if (outcome === 'NEEDS_REVIEW') {
       res.status(409).json({ code: 'PAYMENT_NEEDS_REVIEW',
-        message: 'Rebill cobró el pago, pero no pudimos asociarlo a tu compra (por ejemplo, se usó otro email). No vuelvas a pagar: lo revisamos y habilitamos tu acceso.' });
+        message: 'Rebill cobró el pago, pero no pudimos asociarlo a tu compra. No vuelvas a pagar: lo revisamos y habilitamos tu acceso.' });
       return;
     }
     res.status(409).json({ message: 'Rebill no confirmó este pago para el plan y la cuenta seleccionados.' }); return;
@@ -169,7 +174,7 @@ export async function confirmTransfer(req: Request, res: Response): Promise<void
   if (!order) { res.status(404).json({ message: 'Pago no encontrado.' }); return; }
   let paymentId = String(req.body?.paymentId ?? order.rebillPaymentId ?? '');
   if (!paymentId && order.status === 'PENDING') {
-    try { paymentId = await findRebillPaymentIdByMetadata('gymhourOrderId', order.id, req.user!.email.toLowerCase()) ?? ''; }
+    try { paymentId = await findRebillPaymentIdByMetadata('gymhourOrderId', order.id, order.createdAt) ?? ''; }
     catch { res.status(503).json({ message: 'No pudimos consultar Rebill. Intentá de nuevo en unos minutos.' }); return; }
     if (!paymentId) {
       res.status(202).json({ status: 'PENDING', message: 'Todavía no recibimos la transferencia. Si ya la hiciste, puede demorar unos minutos.' });
@@ -186,17 +191,15 @@ export async function confirmTransfer(req: Request, res: Response): Promise<void
     res.status(409).json({ message: 'Esta solicitud ya fue procesada.' }); return;
   }
   const payment = await fetchRebillPayment(paymentId);
-  if (payment.id !== paymentId || !transferPaymentBelongsToOrder(order, payment)
-    || payment.customerEmail !== req.user!.email.toLowerCase()) {
+  if (payment.id !== paymentId || !transferPaymentBelongsToOrder(order, payment)) {
     res.status(409).json({ message: 'Rebill no confirmó este pago para la cuenta y el período seleccionados.' }); return;
   }
   let credited = payment;
   if (payment.status !== 'approved') {
     // El admin puede haber generado otra transferencia para la misma orden y pagado esa.
-    const approvedId = await findRebillPaymentIdByMetadata('gymhourOrderId', order.id, req.user!.email.toLowerCase()).catch(() => null);
+    const approvedId = await findRebillPaymentIdByMetadata('gymhourOrderId', order.id, order.createdAt).catch(() => null);
     const other = approvedId && approvedId !== paymentId ? await fetchRebillPayment(approvedId) : null;
-    if (other?.id === approvedId && other.status === 'approved' && transferPaymentBelongsToOrder(order, other)
-      && await payerIsTenantAdmin(order.tenantId, other.customerEmail)) {
+    if (other?.id === approvedId && other.status === 'approved' && transferPaymentBelongsToOrder(order, other)) {
       credited = other;
     } else if (TRANSFER_FAILED_STATUSES.has(payment.status)) {
       // Venció o se rechazó: se libera la orden para que el admin genere una transferencia nueva.
@@ -216,12 +219,11 @@ export async function confirmTransfer(req: Request, res: Response): Promise<void
   res.json({ paidUntil: current });
 }
 
-// Una transferencia aprobada que avisa Rebill. Solo se acredita si es de una orden pendiente, con el
-// importe de la orden, y la pagó un admin de ese gimnasio.
+// Una transferencia aprobada que avisa Rebill. Se acredita a la orden pendiente que nombra su referencia,
+// si el importe es el de la orden.
 async function creditTransferFromWebhook(payment: RebillPayment): Promise<void> {
   const order = payment.orderId ? await systemPrisma.tenantBillingOrder.findUnique({ where: { id: payment.orderId } }) : null;
-  if (!order || order.status !== 'PENDING' || !transferPaymentBelongsToOrder(order, payment)
-    || !(await payerIsTenantAdmin(order.tenantId, payment.customerEmail))) return;
+  if (!order || order.status !== 'PENDING' || !transferPaymentBelongsToOrder(order, payment)) return;
   await creditTransferOrder(order, payment);
 }
 
@@ -292,8 +294,8 @@ export async function rebillWebhook(req: Request & { rawBody?: Buffer }, res: Re
         await resolveUnlinkedSubscription(subscriptionId)
           .catch(error => console.error('[billing/webhook] suscripción sin vincular', subscriptionId, error));
       }
-    } else if (payment.status === 'approved' && payment.changeId && payment.customerEmail) {
-      await confirmPaidPlanChangePayment(payment.changeId, paymentId, payment.customerEmail);
+    } else if (payment.status === 'approved' && payment.changeId) {
+      await confirmPaidPlanChangePayment(payment.changeId, paymentId);
     } else if (payment.status === 'approved' && payment.orderId) {
       await creditTransferFromWebhook(payment);
     } else if (payment.orderId && TRANSFER_FAILED_STATUSES.has(payment.status)) {

@@ -98,6 +98,7 @@ it('muestra el proporcional y prepara un único cobro al subir de Esencial a Pro
   const instant = JSON.parse(document.querySelector('rebill-checkout').getAttribute('instant-product'));
   expect(instant.amount).toBe(25000);
   expect(instant.metadata.gymhourPlanChangeId).toBe('change_123');
+  expect(instant.name[0].text).toBe('Gymhour · ajuste proporcional de plan · Gimnasio Norte');
   fireEvent.click(screen.getByRole('button', { name: /Volver a los planes/i }));
   expect(screen.getByText('Este es tu plan actual.')).toBeTruthy();
   expect(document.querySelector('rebill-checkout')).toBeNull();
@@ -252,7 +253,7 @@ it('con tarjeta muestra la confirmación del pago hasta que el admin la cierra',
   expect(await screen.findByText('Pago confirmado')).toBeTruthy();
   expect(apiClient.post).toHaveBeenCalledWith('/billing/orders/order_CARD/confirm-card', { paymentId: 'test_pay_1', subscriptionId: 'test_sub_1' });
   expect(screen.getByText('Acceso hasta el 4/12/2099')).toBeTruthy();
-  expect(screen.getByText(/Rebill te envía el comprobante de pago a admin@example.com/)).toBeTruthy();
+  expect(screen.getByText('Rebill te envía el comprobante al email que ingresaste al pagar.')).toBeTruthy();
   expect(onPaid).toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Ir a Gymhour' }));
@@ -261,6 +262,11 @@ it('con tarjeta muestra la confirmación del pago hasta que el admin la cierra',
 
 it('con transferencia espera la acreditación en lugar de mostrar un error', async () => {
   const { onPaid } = await purchase('TRANSFER', { status: 202, data: { message: 'Todavía no recibimos la transferencia.' } });
+  // El pago lleva la orden en la metadata (la identifica) y el gimnasio en el nombre (para leerlo en Rebill).
+  const instant = JSON.parse(document.querySelector('rebill-checkout').getAttribute('instant-product'));
+  expect(instant).toMatchObject({ amount: 49999, metadata: { gymhourOrderId: 'order_TRANSFER' } });
+  expect(instant.name[0].text).toMatch(/^Gymhour Esencial.* · Gimnasio Norte$/);
+  expect(screen.queryByText(/Usá el email/)).toBeNull();
   approve({ checkoutRequestId: 'test_che_req_1', status: 'pending_customer_charge' });
   const verify = await screen.findByRole('button', { name: /Ya transferí, verificar ahora/i });
   expect(screen.queryByRole('alert')).toBeNull();

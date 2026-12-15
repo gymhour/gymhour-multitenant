@@ -148,15 +148,11 @@ export async function releaseFailedTransfer(orderId: string, paymentId: string):
 }
 
 // El pago único es de esta orden: Rebill lo tiene con la referencia de la orden, el importe y la moneda.
-// El estado y quién pagó se validan aparte.
+// El estado se valida aparte. Quién pagó no cuenta: la referencia de la orden es lo que identifica el pago,
+// y solo puede acreditar la orden que nombra.
 export function transferPaymentBelongsToOrder(order: TenantBillingOrder, payment: RebillPayment): boolean {
   return order.method === 'TRANSFER' && payment.orderId === order.id && !payment.subscriptionId
     && payment.amount === order.amountArs && payment.currency === 'ARS' && Number.isFinite(payment.createdAt.getTime());
-}
-
-export async function payerIsTenantAdmin(tenantId: number, email: string | null): Promise<boolean> {
-  if (!email) return false;
-  return Boolean(await systemPrisma.user.findFirst({ where: { tenantId, role: 'ADMIN', email: email.toLowerCase() } }));
 }
 
 // Acredita una transferencia aprobada. El período empieza con el pago; si el gimnasio ya tenía acceso

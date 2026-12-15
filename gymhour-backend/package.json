@@ -20,6 +20,7 @@
     "audit:tenant": "node scripts/auditTenantIsolation.mjs",
     "ai:tenant": "node scripts/configureAiTenant.mjs",
     "platform-admin": "node scripts/platformAdmin.mjs",
+    "rebill:check": "node scripts/rebillSandboxCheck.mjs",
     "mp:renovar-token": "node dist/scripts/mercadoPagoRefreshToken.js"
   },
   "prisma": {

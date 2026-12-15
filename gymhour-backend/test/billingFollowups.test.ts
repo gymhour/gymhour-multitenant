@@ -43,18 +43,18 @@ const response = () => {
 beforeEach(() => { vi.clearAllMocks(); });
 
 describe('ajuste a Pro pagado por transferencia', () => {
-  const change = { id: 'change_1', tenantId: 7, status: 'PENDING', amountArs: 25000 };
+  const change = { id: 'change_1', tenantId: 7, status: 'PENDING', amountArs: 25000, createdAt: new Date('2026-11-20T10:00:00.000Z') };
   const confirm = async () => {
     const res = response();
     await confirmPlanChange({ params: { id: 'change_1' }, body: {}, user: { tenantId: 7, email: 'Admin@Example.com' } } as any, res);
     return res;
   };
 
-  it('sin ID de pago lo busca por el cambio y espera mientras no llega', async () => {
+  it('sin ID de pago lo busca por el cambio (no por el email) y espera mientras no llega', async () => {
     db.tenantPlanChange.findFirst.mockResolvedValue(change);
     rebill.findRebillPaymentIdByMetadata.mockResolvedValue(null);
     const res = await confirm();
-    expect(rebill.findRebillPaymentIdByMetadata).toHaveBeenCalledWith('gymhourPlanChangeId', 'change_1', 'admin@example.com');
+    expect(rebill.findRebillPaymentIdByMetadata).toHaveBeenCalledWith('gymhourPlanChangeId', 'change_1', change.createdAt);
     expect(res.status).toHaveBeenCalledWith(202);
   });
 

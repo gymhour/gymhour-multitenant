@@ -124,6 +124,9 @@ model TenantBillingOrder {
   rebillSubscriptionId String?                  @unique @db.VarChar(100)
   rebillSubscriptionStatus String?                @db.VarChar(40)
   rebillLatestPaymentId String?                    @db.VarChar(100)
+  // Plan de Rebill propio de esta compra con tarjeta. La suscripción se vincula a la orden por este plan (su
+  // ID, o el ID de la orden en su metadata), nunca por el email con que se paga. Ver BILLING_REBILL.md.
+  rebillPlanId         String?                  @unique @db.VarChar(100)
   currentPeriodStart   DateTime?
   creditUsedArs        Int                       @default(0)
   cancelledAt          DateTime?

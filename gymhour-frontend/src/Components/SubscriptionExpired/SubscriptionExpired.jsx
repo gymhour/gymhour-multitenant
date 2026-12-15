@@ -102,6 +102,10 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
   const [confirmed, setConfirmed] = useState(null);
   const pendingKey = `gymhour:rebill-pending:${tenant?.id || tenant?.slug}`;
   const changeKey = `gymhour:rebill-plan-change:${tenant?.id || tenant?.slug}`;
+  // El nombre del gimnasio en los pagos únicos, para reconocerlos en Rebill. El pago se identifica por la metadata.
+  // Hasta 40 caracteres, igual que en el plan de la compra con tarjeta.
+  const gymName = Array.from(tenant?.name?.replace(/\s+/g, ' ').trim() || '').slice(0, 40).join('').trim();
+  const gymSuffix = gymName ? ` · ${gymName}` : '';
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -448,7 +452,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
       {admin && confirmed && <div className="subscription-checkout">
         <div className="subscription-checkout__active subscription-checkout__change" role="status">
           {confirmed.paidUntil && <strong>Acceso hasta el {new Date(confirmed.paidUntil).toLocaleDateString('es-AR')}</strong>}
-          <span>Rebill te envía el comprobante de pago a {user.email}.</span>
+          <span>Rebill te envía el comprobante al email que ingresaste al pagar.</span>
           {onClose
             ? <button type="button" className="subscription-checkout__primary" onClick={onClose}>Ir a Gymhour</button>
             : <Link className="subscription-checkout__primary" to="/admin/inicio">Ir a Gymhour</Link>}
@@ -551,7 +555,7 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
           {showingChange && catalog && change.amountArs > 0 && change.status !== 'PAYMENT_CONFIRMED' && !changePaymentId && <div className="subscription-checkout__rebill">
             <p>Se cobra una sola vez el proporcional. La próxima cuota mensual será de {money(catalog?.plans?.find(item => item.code === change.toPlanCode)?.amountArs || 0)}.</p>
             <RebillCheckoutShell checkoutRef={checkoutRef} failed={error === REBILL_LOAD_ERROR}><rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey}
-              instant-product={JSON.stringify({ name: [{ language: 'es', text: 'Gymhour · ajuste proporcional de plan' }],
+              instant-product={JSON.stringify({ name: [{ language: 'es', text: `Gymhour · ajuste proporcional de plan${gymSuffix}` }],
                 amount: change.amountArs, currency: 'ARS', metadata: { gymhourPlanChangeId: change.id } })}
               customer-information={JSON.stringify({ email: user.email })} one-click-checkout={catalog.billing.paymentMethod === 'CARD' ? 'true' : 'false'} language="es"
               display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: catalog.billing.paymentMethod === 'CARD' ? ['cash', 'bank_transfer'] : ['card', 'cash'] })} /></RebillCheckoutShell>
@@ -580,9 +584,9 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
             <strong>{money(order.amountArs)}</strong>
           </div>}
           {order && method === 'TRANSFER' && <div className="subscription-checkout__rebill">
-            <p>Seguí las instrucciones para transferir {money(order.amountArs)}. Usá el email <strong>{user.email}</strong>.</p>
+            <p>Seguí las instrucciones para transferir {money(order.amountArs)}.</p>
             {!paymentIds && <RebillCheckoutShell checkoutRef={checkoutRef} failed={error === REBILL_LOAD_ERROR}><rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey}
-              instant-product={JSON.stringify({ name: [{ language: 'es', text: `Gymhour ${plan?.tierLabel || ''} ${plan?.periodLabel || ''}`.trim() }],
+              instant-product={JSON.stringify({ name: [{ language: 'es', text: `Gymhour ${[plan?.tierLabel, plan?.periodLabel].filter(Boolean).join(' ')}`.trim() + gymSuffix }],
                 amount: order.amountArs, currency: 'ARS', metadata: { gymhourOrderId: order.id } })}
               customer-information={JSON.stringify({ email: user.email })} one-click-checkout="false" language="es"
               display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: ['card', 'cash'] })} /></RebillCheckoutShell>}
@@ -599,7 +603,6 @@ export default function SubscriptionExpired({ plansPage = false, onPaid, onClose
             </>}
           </div>}
           {order && method === 'CARD' && planId && <div className="subscription-checkout__rebill">
-            <p>Usá el mismo email de tu cuenta Gymhour: <strong>{user.email}</strong>.</p>
             <RebillCheckoutShell checkoutRef={checkoutRef} failed={error === REBILL_LOAD_ERROR}><rebill-checkout ref={checkoutRef} public-key={catalog.rebillPublicKey} plan-id={planId}
               customer-information={JSON.stringify({ email: user.email })} one-click-checkout="false" language="es"
               display={JSON.stringify({ checkoutSummary: false, excludePaymentMethods: ['cash', 'bank_transfer'] })} /></RebillCheckoutShell>
