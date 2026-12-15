@@ -24,6 +24,7 @@ import { parseFeeDate } from '../services/feeDates.service.js';
 import { localFeeToday } from '../services/feeCycle.service.js';
 import { calculateLateFee, currentLateFeeSettings } from '../services/lateFee.service.js';
 import { attachOnlinePayments, onlinePaymentLock } from '../services/memberPayments.service.js';
+import { activeDebitForUser, cancelDebitForUser } from '../services/automaticDebit.service.js';
 
 // Un pago con Mercado Pago en curso o un débito automático bloquean las acciones manuales sobre la
 // cuota: así no puede haber un cobro doble. Ver MERCADOPAGO.md.
@@ -32,6 +33,40 @@ const rejectIfOnlinePayment = async (req: Request, res: Response, cuotaId: numbe
   if (!lock) return false;
   res.status(409).json(lock);
   return true;
+};
+
+// Última cuota de un socio con débito automático. Sin cuotas, su ciclo vuelve al estado de alta y el cron deja de
+// generarlas, pero Mercado Pago seguiría cobrando sin una cuota que marcar como pagada. Por eso el admin confirma
+// (`?cancelarDebito=1`) y primero se da de baja el débito. Si Mercado Pago no lo confirma, la cuota no se elimina.
+// Devuelve false si ya respondió.
+const confirmLastFeeDebit = async (req: Request, res: Response, cuotaId: number): Promise<boolean> => {
+  const cuota = await prisma.cuota.findUnique({ where: { ID_Cuota: cuotaId }, select: { ID_Usuario: true } });
+  if (!cuota) return true;
+  const [cuotas, debit] = await Promise.all([
+    prisma.cuota.count({ where: { ID_Usuario: cuota.ID_Usuario } }),
+    activeDebitForUser(req.tenant!.id, cuota.ID_Usuario),
+  ]);
+  if (cuotas > 1 || !debit) return true;
+  if (req.query.cancelarDebito !== '1') {
+    res.status(409).json({
+      code: 'ULTIMA_CUOTA_CON_DEBITO',
+      message: 'Es la última cuota del socio y tiene débito automático. Si la eliminás, también se da de baja el débito en Mercado Pago.',
+    });
+    return false;
+  }
+  try {
+    await cancelDebitForUser(req.tenant!.id, cuota.ID_Usuario, {
+      by: `Admin · ${req.user!.email}`, reason: 'Se eliminó la última cuota del socio en Gymhour.',
+    });
+    return true;
+  } catch (error) {
+    console.error('[mercadopago] no se pudo cancelar el débito al eliminar la última cuota', cuota.ID_Usuario, error);
+    const reconnect = ['MP_RECONNECT_REQUIRED', 'MP_NOT_CONNECTED'].includes((error as { code?: string })?.code ?? '');
+    res.status(502).json({ message: reconnect
+      ? 'El socio tiene débito automático y la conexión con Mercado Pago necesita reconectarse. Reconectala en Configuración para poder darlo de baja.'
+      : 'No pudimos dar de baja el débito automático del socio en Mercado Pago, así que la cuota no se eliminó. Probá de nuevo en unos minutos.' });
+    return false;
+  }
 };
 
 // Agrega a cada cuota impaga el recargo que correspondería si se pagara hoy.
@@ -1786,6 +1821,7 @@ const deleteCuota = async (req: Request, res: Response): Promise<void> => {
       return;
     }
     if (await rejectIfOnlinePayment(req, res, id)) return;
+    if (!(await confirmLastFeeDebit(req, res, id))) return;
     const today = await localFeeToday();
     const result = await prisma.$transaction(async (tx) => {
       const cuota = await tx.cuota.findUnique({

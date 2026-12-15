@@ -457,6 +457,11 @@ export async function cancelDebit(debit: DebitoAutomatico, input: { by: string; 
   } });
 }
 
+// El débito vigente del socio (pendiente de autorizar, activo, con rechazo o pausado), o null.
+export async function activeDebitForUser(tenantId: number, userId: number) {
+  return systemPrisma.debitoAutomatico.findUnique({ where: { activeKey: activeKeyFor(tenantId, userId) } });
+}
+
 export async function cancelDebitForUser(tenantId: number, userId: number, input: { by: string; reason: string }) {
   const debit = await systemPrisma.debitoAutomatico.findUnique({ where: { activeKey: activeKeyFor(tenantId, userId) } });
   return debit ? cancelDebit(debit, input) : null;

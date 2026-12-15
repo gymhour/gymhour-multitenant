@@ -70,6 +70,8 @@ export default function CuotasUsuarios({ fromAdmin }) {
   const [applyLateFee, setApplyLateFee] = useState(true);
   const [deleting, setDeleting] = useState(null);
   const [deleteSaving, setDeleteSaving] = useState(false);
+  // La cuota a eliminar es la última del socio y tiene débito automático: al confirmar, también se da de baja.
+  const [deleteCancelsDebit, setDeleteCancelsDebit] = useState(false);
   const [alerts, setAlerts] = useState([]);
   const [debits, setDebits] = useState([]);
   const [cancelDebitFee, setCancelDebitFee] = useState(null);
@@ -209,17 +211,26 @@ export default function CuotasUsuarios({ fromAdmin }) {
     finally { setSaving(false); }
   };
 
+  const closeDelete = () => { setDeleting(null); setDeleteCancelsDebit(false); };
+
   const deleteFee = async () => {
     if (!deleting || deleteSaving) return;
     setDeleteSaving(true);
     try {
-      await apiClient.delete(`/cuotas/${deleting.ID_Cuota}`);
-      toast.success('Cuota eliminada.');
-      setDeleting(null);
+      await apiClient.delete(`/cuotas/${deleting.ID_Cuota}`, deleteCancelsDebit ? { params: { cancelarDebito: 1 } } : undefined);
+      toast.success(deleteCancelsDebit ? 'Cuota eliminada. También dimos de baja el débito automático del socio.' : 'Cuota eliminada.');
+      closeDelete();
       if (rows.length === 1 && page > 1) setPage(page - 1);
       else setRefresh(value => value + 1);
-    } catch (error) { toast.error(message(error, 'No pudimos eliminar la cuota.')); }
-    finally { setDeleteSaving(false); }
+    } catch (error) {
+      // Es la última cuota de un socio con débito automático: el mismo cartel pasa a avisar que también se da
+      // de baja el débito, y el admin confirma de nuevo.
+      if (!deleteCancelsDebit && error?.response?.data?.code === 'ULTIMA_CUOTA_CON_DEBITO') {
+        setDeleteCancelsDebit(true);
+        return;
+      }
+      toast.error(message(error, 'No pudimos eliminar la cuota.'));
+    } finally { setDeleteSaving(false); }
   };
 
   const blocked = occupiedDates(preview?.periodosOcupados);
@@ -341,10 +352,12 @@ export default function CuotasUsuarios({ fromAdmin }) {
     {receiptFeeId && <FeeReceipt cuotaId={receiptFeeId} onClose={closeReceipt} />}
     <ConfirmationPopup
       isOpen={Boolean(deleting)}
-      message={`¿Eliminar la cuota de ${deleting?.User?.nombre || 'este socio'} ${deleting?.User?.apellido || ''} por ${money(deleting?.importe)}? Esta acción no se puede deshacer.`}
-      confirmText="Eliminar cuota"
+      message={deleteCancelsDebit
+        ? `Es la última cuota de ${deleting?.User?.nombre || 'este socio'} ${deleting?.User?.apellido || ''} y tiene débito automático con Mercado Pago. Si la eliminás, también se da de baja el débito: Mercado Pago no le va a cobrar más y, para volver a usarlo, se tiene que adherir de nuevo. ¿Eliminar la cuota y dar de baja el débito?`
+        : `¿Eliminar la cuota de ${deleting?.User?.nombre || 'este socio'} ${deleting?.User?.apellido || ''} por ${money(deleting?.importe)}? Esta acción no se puede deshacer.`}
+      confirmText={deleteCancelsDebit ? 'Eliminar y dar de baja el débito' : 'Eliminar cuota'}
       isLoading={deleteSaving}
-      onClose={() => setDeleting(null)}
+      onClose={closeDelete}
       onConfirm={deleteFee}
     />
   </div>;

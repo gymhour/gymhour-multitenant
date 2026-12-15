@@ -259,6 +259,7 @@ Según la documentación de Mercado Pago, después de 3 cuotas rechazadas la sus
 - **Socio:** "Dar de baja el débito automático" (`POST /pagos/debito/cancelar`), visible, como exige la normativa de consumo para servicios contratados online.
 - **Admin:** desde la ficha del socio o desde Cuotas ("Cancelar débito y registrar pago").
 - **Automáticas:** al dar de baja o eliminar al socio en Gymhour (si Mercado Pago no confirma, la baja no avanza), al desconectar Mercado Pago y al eliminar el gimnasio (si falla, no se elimina).
+- **Al eliminar la última cuota del socio** (agregado el 14 de diciembre de 2026). Sin cuotas, el ciclo vuelve al estado de alta y el cron deja de generarlas, pero Mercado Pago seguiría cobrando: Gymhour no tendría una cuota que marcar y el cobro quedaría solo en el log. Por eso `DELETE /cuotas/:id` responde `409 ULTIMA_CUOTA_CON_DEBITO`, y el cartel de Cuotas avisa que también se da de baja el débito. Si el admin confirma (`?cancelarDebito=1`), Gymhour da de baja el débito y después elimina la cuota. Si Mercado Pago no confirma la baja, la cuota no se elimina.
 - **Monto:** el débito siempre cobra el **importe de la cuota que va a pagar**.
   - Si esa cuota ya está generada, cobra su importe. Si todavía no, cobra el precio actual del plan, que es el que va a tener la cuota cuando la genere el cron.
   - El monto se ajusta en Mercado Pago (`syncDebitAmount`) en cuatro momentos: al adherirse, al cambiar el precio del plan, al cambiar el plan del socio y en la tarea diaria, después de que el cron genera las cuotas.

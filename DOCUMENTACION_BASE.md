@@ -512,7 +512,7 @@ Excel puede convertir una fecha escrita y, si está configurado mes/día, invert
 |--------|----------|--------|
 | Registrar pago | `PUT /cuotas/:id/pay` | Medio obligatorio y fecha no posterior a hoy. Si ya estaba pagada, `409`. Acepta `referenciaPago` (número de comprobante) y `aplicarRecargo`: el recargo lo calcula el servidor. |
 | Editar | `PUT /cuotas/:id` | Solo el importe, mayor a 0, y solo si no está pagada. |
-| Eliminar | `DELETE /cuotas/:id` | También borra sus turnos. Se permite aunque esté pagada. No vuelve a aparecer. |
+| Eliminar | `DELETE /cuotas/:id` | También borra sus turnos. Se permite aunque esté pagada. No vuelve a aparecer. Si es la última cuota del socio y tiene débito automático, responde `409 ULTIMA_CUOTA_CON_DEBITO`. Con `?cancelarDebito=1`, primero da de baja el débito en Mercado Pago y después la elimina; si Mercado Pago no confirma la baja, no la elimina. |
 | Regenerar turnos fijos | `POST /cuotas/usuario/:id/regenerate-turnos-fijos` | Sin cambios. |
 
 Con un pago de Mercado Pago en curso para la cuota, o si la cuota está cubierta por un débito automático, registrar el pago, editar y eliminar responden `409`. Así no puede haber un cobro doble. Ver la [sección 19](#19-cobros-a-socios-con-mercado-pago).

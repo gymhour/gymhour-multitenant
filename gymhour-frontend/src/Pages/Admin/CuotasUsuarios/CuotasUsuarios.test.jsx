@@ -59,6 +59,23 @@ it('en una cuota pagada el admin abre el comprobante y lo envía al email del so
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Enviamos el comprobante a socio@gym.test.'));
 });
 
+it('al eliminar la última cuota de un socio con débito, avisa que también se da de baja y pide confirmarlo', async () => {
+  apiClient.delete
+    .mockRejectedValueOnce({ response: { status: 409, data: { code: 'ULTIMA_CUOTA_CON_DEBITO', message: 'Es la última cuota del socio.' } } })
+    .mockResolvedValueOnce({ data: {} });
+  render(<MemoryRouter><CuotasUsuarios fromAdmin /></MemoryRouter>);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Eliminar cuota de Valen Casesi' }))[0]);
+  fireEvent.click(await screen.findByRole('button', { name: 'Eliminar cuota' }));
+
+  expect(await screen.findByText(/Es la última cuota de Valen Casesi y tiene débito automático con Mercado Pago/)).toBeTruthy();
+  expect(apiClient.delete).toHaveBeenLastCalledWith('/cuotas/10', undefined);
+  expect(toast.error).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Eliminar y dar de baja el débito' }));
+  await waitFor(() => expect(apiClient.delete).toHaveBeenLastCalledWith('/cuotas/10', { params: { cancelarDebito: 1 } }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Cuota eliminada. También dimos de baja el débito automático del socio.'));
+});
+
 it('si el comprobante no se puede cargar, lo avisa en la ventana', async () => {
   apiService.getFeeReceipt.mockRejectedValue(new Error('La cuota todavía no está pagada.'));
   render(<MemoryRouter><CuotasUsuarios fromAdmin /></MemoryRouter>);
