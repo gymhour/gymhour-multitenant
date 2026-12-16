@@ -1,7 +1,7 @@
 /** Prices for Gymhour's tenant subscription, in whole Argentine pesos. */
 export const BILLING_TIERS = [
-  { code: 'ESSENTIAL', label: 'Esencial', minUsers: 0, maxUsers: 100, monthlyArs: 100 }, // PRUEBA EN PRODUCCIÓN: volver a 49_999
-  { code: 'PRO', label: 'Pro', minUsers: 0, maxUsers: 200, monthlyArs: 200 }, // PRUEBA EN PRODUCCIÓN: volver a 99_999
+  { code: 'ESSENTIAL', label: 'Esencial', minUsers: 0, maxUsers: 100, monthlyArs: 49_999 },
+  { code: 'PRO', label: 'Pro', minUsers: 0, maxUsers: 200, monthlyArs: 99_999 },
 ] as const;
 
 export function billingTierForActiveStudentCount(activeStudentCount: number) {
