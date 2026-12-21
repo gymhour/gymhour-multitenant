@@ -154,9 +154,14 @@ export function fakePrisma() {
     mercadoPagoOAuthState: fakeModel({ unique: ['stateHash'] }),
     mercadoPagoPendingNotification: fakeModel(),
     platformAuditLog: fakeModel(),
+    metaEvent: fakeModel({ unique: ['dedupeKey'], defaults: () => ({ status: 'PENDIENTE', attempts: 0, sentAt: null }) }),
+    metaAttribution: fakeModel({ unique: ['tenantId'] }),
     platformUser: fakeModel({ unique: ['email'] }),
   };
-  client.$transaction = async (fn: (tx: unknown) => unknown) => fn(client);
+  // Con una función o con una lista de operaciones, como Prisma.
+  client.$transaction = async (work: ((tx: unknown) => unknown) | Promise<unknown>[]) => (
+    Array.isArray(work) ? Promise.all(work) : work(client)
+  );
   return client;
 }
 

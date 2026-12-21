@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import apiClient from '../../../axiosConfig';
 import CLIENT_SETUP from '../../../setup';
 import { useAuth } from '../../../context/AuthContext';
+import { adTracking, identifyAccount, trackAccountEvent } from '../../../services/metaPixel';
 import './onboarding.css';
 
 const INITIAL_FORM = {
@@ -20,7 +21,7 @@ const splitFullName = value => {
 const Onboarding = () => {
   const navigate = useNavigate();
   const fileInput = useRef(null);
-  const { refresh } = useAuth();
+  const { refresh, user, tenant } = useAuth();
   const [step, setStep] = useState(2);
   const [form, setForm] = useState(INITIAL_FORM);
   const [fullName, setFullName] = useState('');
@@ -39,6 +40,8 @@ const Onboarding = () => {
     && Boolean(form.paymentAlias.trim());
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  // Si volvió más tarde a completar la configuración, el píxel todavía no sabe quién es.
+  useEffect(() => { identifyAccount({ email: user?.email, accountId: tenant?.id }); }, [user?.email, tenant?.id]);
 
   const change = event => setForm(current => ({ ...current, [event.target.name]: event.target.value }));
   const selectLogo = event => {
@@ -80,7 +83,9 @@ const Onboarding = () => {
       body.append('firstName', firstName);
       body.append('lastName', lastName);
       body.append('logo', logo);
-      await apiClient.put('/tenant/onboarding', body);
+      Object.entries(adTracking()).forEach(([key, value]) => body.append(key, value));
+      const { data } = await apiClient.put('/tenant/onboarding', body);
+      trackAccountEvent(data?.metaEvent);
       await refresh();
       navigate('/admin/inicio', { replace: true });
     } catch (requestError) {

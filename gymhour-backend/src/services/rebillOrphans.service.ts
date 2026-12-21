@@ -1,6 +1,7 @@
 import type { TenantBillingOrder } from '@prisma/client';
 import { systemPrisma } from '../models/Prisma.js';
 import { notifyPurchaseConfirmed } from './billingNotifications.service.js';
+import { trackMembershipPayment } from './metaEvents.service.js';
 import { activateCardOrder, cardPaymentIsForOrder, logCardMismatch } from './cardOrder.service.js';
 import { fetchRebillPayment, fetchRebillSubscription, updateRebillSubscription, type RebillPayment } from './rebill.service.js';
 import { processRenewalPayment } from './rebillPayments.service.js';
@@ -116,6 +117,7 @@ export async function resolveUnlinkedSubscription(
         const { activated, paidUntil } = await systemPrisma.$transaction(tx => activateCardOrder(tx, order, first, subscription));
         if (!activated) continue; // Otro proceso la confirmó: se vuelve a mirar.
         notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
+        trackMembershipPayment({ tenantId: order.tenantId, paymentId: first.id, amountArs: first.amount, renewal: false });
         const current = await systemPrisma.tenantBillingOrder.findUniqueOrThrow({ where: { id: order.id } });
         await settleLinked(current, renewals, 'Automático · Gymhour');
         return 'LINKED';

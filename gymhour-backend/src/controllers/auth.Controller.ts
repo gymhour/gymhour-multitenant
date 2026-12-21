@@ -9,6 +9,7 @@ import { getTenantLogoUrl } from '../services/cloudinary.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
 import { tenantBillingTier } from '../services/tenantBilling.service.js';
 import { recordTrialLogin } from '../services/trialLogin.service.js';
+import { trackAccountCreated } from '../services/metaEvents.service.js';
 
 const TIMEZONE = process.env.TIMEZONE || 'America/Argentina/Cordoba';
 const normalizeEmail = (value: unknown): string => String(value ?? '').trim().toLowerCase();
@@ -125,6 +126,7 @@ export const registerTenant = async (req: Request, res: Response): Promise<void>
       }
     }
     if (!result) throw new Error('TENANT_CREATION_FAILED');
+    const metaEvent = await trackAccountCreated(req, result.tenant.id);
 
     if (process.env.NODE_ENV !== 'test') {
       try { await sendSignupVerification(email, verificationToken); } catch (error) {
@@ -137,6 +139,8 @@ export const registerTenant = async (req: Request, res: Response): Promise<void>
       tenant: { id: result.tenant.id, name: result.tenant.name, slug: result.tenant.slug, onboardingCompleted: false },
       kioskActivationToken: kioskToken,
       trialAvailable,
+      // El navegador manda el mismo evento con este ID, y Meta lo cuenta una sola vez. Ver META_EVENTS.md.
+      metaEvent,
     });
   } catch (error: any) {
     if (error?.code === 'P2002') {

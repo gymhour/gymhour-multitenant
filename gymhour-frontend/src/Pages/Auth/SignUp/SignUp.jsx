@@ -10,6 +10,7 @@ import {
 import { authClient } from "../../../axiosConfig";
 import { useAuth } from "../../../context/AuthContext";
 import CLIENT_SETUP from "../../../setup";
+import { adTracking, identifyAccount, trackAccountEvent } from "../../../services/metaPixel";
 import "./signup.css";
 
 const features = [
@@ -89,7 +90,10 @@ const SignUp = () => {
     setLoading(true);
     setMessage("");
     try {
-      const { data } = await authClient.post("/auth/tenants", form);
+      const { data } = await authClient.post("/auth/tenants", { ...form, ...adTracking() });
+      // La cuenta ya está creada: se informa a Meta con el mismo ID que mandó el backend.
+      identifyAccount({ email: data.user?.email, accountId: data.tenant?.id });
+      trackAccountEvent(data.metaEvent);
       // La prueba es una por email: se avisa antes de entrar, porque el gimnasio queda bloqueado hasta elegir un plan.
       if (data.trialAvailable === false) { setWithoutTrial(data); return; }
       await enterGym(data);

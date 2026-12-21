@@ -25,6 +25,8 @@ vi.mock('../src/models/Prisma.js', () => ({ systemPrisma: db }));
 vi.mock('../src/services/rebill.service.js', () => rebill);
 vi.mock('../src/services/platformSecurity.service.js', () => security);
 vi.mock('../src/services/billingNotifications.service.js', () => notify);
+const meta = vi.hoisted(() => ({ trackMembershipPayment: vi.fn() }));
+vi.mock('../src/services/metaEvents.service.js', () => meta);
 vi.mock('../src/services/tenantDeletion.service.js', () => ({
   collectTenantAssets: vi.fn(), processTenantDeletionJob: vi.fn(), purgeTenantDatabase: vi.fn(),
 }));
@@ -113,6 +115,11 @@ describe('pagos con tarjeta sin vincular', () => {
     } });
     expect(db.rebillProcessedPayment.create).toHaveBeenCalledWith({ data: { paymentId: 'test_pay_2' } });
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ renewalsCredited: 1, renewalsSkipped: 0 }));
+    // Un Subscribe por pago acreditado.
+    expect(meta.trackMembershipPayment.mock.calls.map(([call]) => call)).toEqual([
+      { tenantId: 7, paymentId: 'test_pay_1', amountArs: 49999, renewal: false },
+      { tenantId: 7, paymentId: 'test_pay_2', amountArs: 49999, renewal: true },
+    ]);
   });
 
   it('rechaza una orden con otro importe o anterior al pago', async () => {

@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { systemPrisma } from '../models/Prisma.js';
-import { deleteExternalAsset } from './cloudinary.service.js';
+import { deleteExternalAsset, tenantFolder } from './cloudinary.service.js';
 
 export type AssetManifestEntry = { publicId: string; resourceType: string };
 
@@ -29,7 +29,7 @@ export async function collectTenantAssets(tenantId: number): Promise<AssetManife
   });
   classes.forEach(item => { hasAssets = addAsset(manifest, item.imagenClase) || hasAssets; });
   exercises.forEach(item => { hasAssets = addAsset(manifest, item.mediaUrl) || hasAssets; });
-  if (hasAssets) manifest.set('__tenant_prefix__', { publicId: `tenants/${tenantId}/`, resourceType: 'tenant-prefix' });
+  if (hasAssets) manifest.set('__tenant_prefix__', { publicId: tenantFolder(tenantId), resourceType: 'tenant-prefix' });
   return [...manifest.values()];
 }
 

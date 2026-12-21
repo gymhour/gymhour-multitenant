@@ -56,7 +56,8 @@ export async function activeOnlineOperations(tenantId: number) {
   return { attempts, debits };
 }
 
-export async function completeConnection(state: string, code: string): Promise<{ tenantId: number }> {
+// `firstConnection`: el gimnasio nunca había conectado una cuenta (una reconexión no cuenta).
+export async function completeConnection(state: string, code: string): Promise<{ tenantId: number; firstConnection: boolean }> {
   const row = await systemPrisma.mercadoPagoOAuthState.findUnique({ where: { stateHash: sha256(state) } });
   if (!row || row.usedAt || row.expiresAt < new Date()) throw new MercadoPagoConnectionError('STATE_INVALID');
   // Un solo uso, también si llegan dos vueltas al mismo tiempo.
@@ -106,7 +107,7 @@ export async function completeConnection(state: string, code: string): Promise<{
   await systemPrisma.mercadoPagoAccount.upsert({
     where: { tenantId: row.tenantId }, create: { tenantId: row.tenantId, ...data }, update: data,
   });
-  return { tenantId: row.tenantId };
+  return { tenantId: row.tenantId, firstConnection: !existing };
 }
 
 // Deja la conexión en ERROR y avisa a los admins una sola vez, hasta que reconecten.

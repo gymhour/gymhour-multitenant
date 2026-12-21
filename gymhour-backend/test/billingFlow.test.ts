@@ -78,6 +78,7 @@ import { catalog, confirmCard, confirmTransfer, createOrder, rebillWebhook } fro
 import { cancelScheduledDowngrade, confirmPlanChange, createPlanChange, quotePlanChange } from '../src/controllers/billingChange.Controller.js';
 import { tenantPlanAccess } from '../src/services/planAccess.service.js';
 import { runRebillMaintenance } from '../src/services/rebillMaintenance.service.js';
+import { settleMetaEvents } from '../src/services/metaEvents.service.js';
 
 const SECRET = 'whsec_flow';
 const ADMIN = 'admin@gym.test';
@@ -318,6 +319,69 @@ describe('suscripción con tarjeta', () => {
     expect(await paymentWebhook(rebillState.payments[checkout.paymentId])).toBe(204);
     expect(db.tenantBillingOrder.rows.find((row: any) => row.id === order.body.order.id)).toMatchObject({ status: 'PAID' });
     expect(await access()).toMatchObject({ state: 'PAID', tierCode: 'ESSENTIAL' });
+  });
+});
+
+describe('Subscribe para Meta Ads', () => {
+  it('sale uno por pago acreditado, por cualquier camino, y el proporcional de un cambio de plan no cuenta', async () => {
+    const sent: any[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: any) => {
+      sent.push(JSON.parse(init.body).data[0]);
+      return new Response(JSON.stringify({ events_received: 1 }), { status: 200 });
+    }));
+    Object.assign(process.env, { META_PIXEL_ID: '111', META_CAPI_ACCESS_TOKEN: 'token' });
+    const subscribes = async () => {
+      await settleMetaEvents();
+      return sent.splice(0).map(event => [event.event_name, event.custom_data.value, event.custom_data.currency]);
+    };
+    const essential = price('ESSENTIAL_MONTHLY');
+    try {
+      // 1) Tarjeta: el navegador confirma y además llega el aviso del mismo pago.
+      const order = await asAdmin(createOrder, { body: { planCode: 'ESSENTIAL_MONTHLY', method: 'CARD' } });
+      const checkout = cardCheckout(order.body.planId);
+      await asAdmin(confirmCard, { params: { id: order.body.order.id }, body: checkout });
+      await paymentWebhook(rebillState.payments[checkout.paymentId]);
+      expect(await subscribes()).toEqual([['Subscribe', essential, 'ARS']]);
+
+      // 2) Renovación por aviso, repetido.
+      at('2027-01-01T12:10:00.000Z');
+      const renewal = charge(checkout.subscriptionId);
+      await paymentWebhook(renewal);
+      await paymentWebhook(renewal, 'payment.updated');
+      expect(await subscribes()).toEqual([['Subscribe', essential, 'ARS']]);
+
+      // 3) Sube a Pro a mitad de mes: el proporcional no es un pago de la membresía.
+      at('2027-01-15T12:00:00.000Z');
+      const upgrade = await changePlan('PRO_MONTHLY');
+      const changeId = upgrade.created.body.change.id;
+      newPayment({ amount: upgrade.quote.amountArs, metadata: { gymhourPlanChangeId: changeId } });
+      await asAdmin(confirmPlanChange, { params: { id: changeId } });
+      expect(await subscribes()).toEqual([]);
+
+      // 4) Otro gimnasio paga con tarjeta y cierra el navegador: lo vincula el aviso.
+      await db.tenant.create({ data: { id: 8, name: 'Otro', slug: 'otro', status: 'ACTIVE', trialEndsAt: new Date('2026-11-30T00:00:00.000Z'),
+        paidUntil: null, billingCreditArs: 0, billingExempt: false, billingGraceUntil: null } });
+      const other = await asAdmin(createOrder, { body: { planCode: 'ESSENTIAL_MONTHLY', method: 'CARD' },
+        user: { id: 2, tenantId: 8, email: 'otro@gym.test', role: 'ADMIN' } });
+      await paymentWebhook(rebillState.payments[cardCheckout(other.body.planId).paymentId]);
+      expect(await subscribes()).toEqual([['Subscribe', essential, 'ARS']]);
+    } finally {
+      vi.unstubAllGlobals();
+      delete process.env.META_PIXEL_ID;
+      delete process.env.META_CAPI_ACCESS_TOKEN;
+    }
+  });
+
+  it('una transferencia acreditada también cuenta, una vez', async () => {
+    Object.assign(process.env, { META_PIXEL_ID: '111' });
+    try {
+      const order = await asAdmin(createOrder, { body: { planCode: 'PRO_MONTHLY', method: 'TRANSFER' } });
+      const transfer = newPayment({ amount: price('PRO_MONTHLY'), metadata: { gymhourOrderId: order.body.order.id } });
+      await paymentWebhook(transfer);
+      await asAdmin(confirmTransfer, { params: { id: order.body.order.id }, body: { paymentId: transfer.id } });
+      await settleMetaEvents();
+      expect(db.metaEvent.rows.map((row: any) => row.dedupeKey)).toEqual([`7:Subscribe:${transfer.id}`]);
+    } finally { delete process.env.META_PIXEL_ID; }
   });
 });
 

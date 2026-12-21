@@ -17,6 +17,8 @@ vi.mock('../src/services/cloudinary.service.js', () => ({
   deleteImage: vi.fn(), getImageUrl: vi.fn(), getMedicalRecordUrl: vi.fn(), uploadImageBuffer: vi.fn(),
 }));
 vi.mock('../src/services/email.service.js', () => ({ sendWelcomeEmail: vi.fn() }));
+const meta = vi.hoisted(() => ({ trackMembersLoaded: vi.fn() }));
+vi.mock('../src/services/metaEvents.service.js', () => meta);
 
 import { importUsers } from '../src/controllers/user.Controller.js';
 
@@ -66,6 +68,17 @@ describe('importación con datos de cobro', () => {
     expect(fees).toHaveLength(2);
     expect(fees[0]).toMatchObject({ ID_Usuario: 100, pagada: true, vencida: false, origen: 'IMPORTACION', planSesionesTotalesSnapshot: 8 });
     expect(fees[1]).toMatchObject({ ID_Usuario: 101, pagada: false, vencida: true });
+  });
+
+  it('avisa cuántos alumnos se cargaron, para la medición de Meta; si la importación falla, no', async () => {
+    const res: any = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
+    const req = { body: { usuarios: [row(1), row(2), row(3)] }, tenant: { id: 7 } } as any;
+    await importUsers(req, res);
+    expect(meta.trackMembersLoaded).toHaveBeenCalledWith(req, 7, 3);
+
+    meta.trackMembersLoaded.mockClear();
+    await importUsers({ body: { usuarios: [row(1, { inicioPeriodo: 'no es una fecha' })] }, tenant: { id: 7 } } as any, res);
+    expect(meta.trackMembersLoaded).not.toHaveBeenCalled();
   });
 
   it('sin filas con inicio no crea cuotas', async () => {

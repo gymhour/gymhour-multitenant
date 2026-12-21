@@ -16,6 +16,7 @@ import {
   DEBIT_COVERING_STATUSES, MemberPaymentError, listAlerts, markAlertReviewed, memberPaymentState, startCheckout, verifyAttempt,
 } from '../services/memberPayments.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
+import { trackMercadoPagoConnected } from '../services/metaEvents.service.js';
 
 // Cobro de cuotas a socios con Mercado Pago. Ver MERCADOPAGO.md.
 
@@ -69,7 +70,8 @@ export async function oauthCallback(req: Request, res: Response): Promise<void> 
   const code = typeof req.query.code === 'string' ? req.query.code : '';
   if (!state || !code) { back(`mp=error&motivo=${req.query.error ? 'CANCELADO' : 'STATE_INVALID'}`); return; }
   try {
-    const { tenantId } = await completeConnection(state, code);
+    const { tenantId, firstConnection } = await completeConnection(state, code);
+    if (firstConnection) trackMercadoPagoConnected(req, tenantId);
     void processQueuedNotifications(tenantId).catch(error => console.error('[mercadopago] cola al reconectar', error));
     back('mp=conectado');
   } catch (error) {

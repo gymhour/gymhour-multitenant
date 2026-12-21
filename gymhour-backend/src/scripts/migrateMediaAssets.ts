@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { createHash } from 'node:crypto';
 import { v2 as cloudinary } from 'cloudinary';
 import { systemPrisma } from '../models/Prisma.js';
+import { isTenantAsset, tenantFolder } from '../services/cloudinary.service.js';
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_NAME,
@@ -17,7 +18,7 @@ if (!slug) throw new Error('Uso: node dist/scripts/migrateMediaAssets.js --tenan
 const stableId = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 20);
 
 async function copyAsset(tenantId: number, oldValue: string, folder: string, resourceType: 'image' | 'raw' = 'image') {
-  const newPublicId = `tenants/${tenantId}/${folder}/legacy_${stableId(oldValue)}`;
+  const newPublicId = `${tenantFolder(tenantId)}${folder}/legacy_${stableId(oldValue)}`;
   if (!apply) return newPublicId;
   const sourceUrl = /^https?:\/\//i.test(oldValue)
     ? oldValue
@@ -54,7 +55,7 @@ async function main() {
 
   console.log(`[media] tenant=${slug}; users/medical=${users.length}; classes=${classes.length}; exercises=${exercises.length}; apply=${apply}`);
   for (const user of users) {
-    if (user.imagenUsuario && !user.imagenUsuario.startsWith('tenants/')) {
+    if (user.imagenUsuario && !isTenantAsset(user.imagenUsuario)) {
       const copied: any = await copyAsset(tenant.id, user.imagenUsuario, 'users');
       if (apply) await systemPrisma.$transaction([
         systemPrisma.mediaAsset.create({ data: {
@@ -64,7 +65,7 @@ async function main() {
         systemPrisma.user.update({ where: { ID_Usuario: user.ID_Usuario }, data: { imagenUsuario: copied.public_id } }),
       ]);
     }
-    if (user.fichaMedicaUrl && !user.fichaMedicaUrl.startsWith('tenants/')) {
+    if (user.fichaMedicaUrl && !isTenantAsset(user.fichaMedicaUrl)) {
       const copied: any = await copyAsset(tenant.id, user.fichaMedicaUrl, 'medical-records', 'raw');
       if (apply) await systemPrisma.$transaction([
         systemPrisma.mediaAsset.create({ data: {
@@ -76,7 +77,7 @@ async function main() {
     }
   }
   for (const gymClass of classes) {
-    if (gymClass.imagenClase!.startsWith('tenants/')) continue;
+    if (isTenantAsset(gymClass.imagenClase!)) continue;
     const copied: any = await copyAsset(tenant.id, gymClass.imagenClase!, 'classes');
     if (apply) await systemPrisma.$transaction([
       systemPrisma.mediaAsset.create({ data: {
@@ -87,7 +88,7 @@ async function main() {
     ]);
   }
   for (const exercise of exercises) {
-    if (exercise.mediaUrl!.startsWith('tenants/')) continue;
+    if (isTenantAsset(exercise.mediaUrl!)) continue;
     const copied: any = await copyAsset(tenant.id, exercise.mediaUrl!, 'exercises');
     if (apply) await systemPrisma.$transaction([
       systemPrisma.mediaAsset.create({ data: {

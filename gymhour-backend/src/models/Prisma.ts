@@ -47,7 +47,9 @@ export const TENANT_MODELS = new Set([
     'AiMessage', 'TrialLogin',
     // Cobros a socios con Mercado Pago. Los servicios los usan con systemPrisma y tenantId explícito
     // (los avisos de Mercado Pago llegan sin sesión); estar acá protege cualquier uso con contexto.
-    'MercadoPagoAccount', 'CuotaPago', 'DebitoAutomatico'
+    'MercadoPagoAccount', 'CuotaPago', 'DebitoAutomatico',
+    // Medición para Meta Ads: mismo criterio, también llega sin sesión (pagos avisados por Rebill).
+    'MetaEvent', 'MetaAttribution'
 ]);
 
 const WHERE_OPERATIONS = new Set([

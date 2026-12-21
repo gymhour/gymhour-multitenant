@@ -522,7 +522,8 @@ El entorno `test` es una copia de `production`. Railway copia los servicios, las
 3. **Variables distintas de producción:**
    - `JWT_SECRET`, `CRON_SECRET`, `PLATFORM_MFA_ENCRYPTION_KEY` y `MP_TOKEN_ENCRYPTION_KEY`: nuevas. Como los IDs se repiten, con el mismo `JWT_SECRET` una sesión de producción serviría en test.
    - Rebill: las claves de sandbox, o ninguna. La prueba gratuita ya incluye Mercado Pago.
-   - Cloudinary: sin las tres variables, o con una cuenta aparte. Los IDs de gimnasio vuelven a empezar en 1 y las carpetas son `tenants/<id>/`. Subir archivos mezclaría las carpetas con las de producción, y borrar un gimnasio de test borraría la carpeta del gimnasio de producción con el mismo ID.
+   - Cloudinary: `CLOUDINARY_FOLDER=test` en la API. Los IDs de gimnasio vuelven a empezar en 1: sin esa variable, test escribiría en `tenants/<id>/`, la carpeta de producción, y borrar un gimnasio de test borraría los archivos del gimnasio de producción con el mismo ID. Con la variable, guarda en `test/tenants/<id>/` y no puede borrar nada fuera de `test/`.
+   - Meta: `META_PIXEL_ID` y `META_CAPI_ACCESS_TOKEN` solo mientras se prueba la medición, junto con `META_TEST_EVENT_CODE`. Los eventos de prueba cuentan como reales. Ver `META_EVENTS.md`.
    - `FRONTEND_URL`: la URL de la rama en Vercel, sin barra final, porque CORS compara el origen exacto.
    - Las de Mercado Pago, de la app Gymhour Sandbox, con `MP_TEST_MODE=false`. El cron también las necesita.
    - SMTP queda igual: la base arranca vacía y solo se usan emails propios.

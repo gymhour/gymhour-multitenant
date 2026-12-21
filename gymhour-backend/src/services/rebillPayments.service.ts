@@ -3,6 +3,7 @@ import { systemPrisma } from '../models/Prisma.js';
 import { cardGraceUntil } from './billing.service.js';
 import { BILLING_CATALOG, paidUntilFromPurchase } from './billingCatalog.service.js';
 import { notifyPaymentFailed, notifyPurchaseConfirmed, notifyRenewal } from './billingNotifications.service.js';
+import { trackMembershipPayment } from './metaEvents.service.js';
 import { fetchRebillSubscription, rebillSubscriptionMatchesOrder, type RebillPayment } from './rebill.service.js';
 
 // Acreditación de los pagos de Rebill que no pasan por el navegador: renovaciones con tarjeta y
@@ -125,6 +126,7 @@ export async function processRenewalPayment(
       return paidUntil;
     });
     notifyRenewal(order.tenantId, renewedUntil);
+    trackMembershipPayment({ tenantId: order.tenantId, paymentId: payment.id, amountArs: payment.amount, renewal: true });
     return 'RENEWED';
   } catch (error) {
     if (isUniqueError(error)) return 'ALREADY_PROCESSED';
@@ -174,6 +176,9 @@ export async function creditTransferOrder(
     if (!updated.count) throw new Error('BILLING_CREDIT_CHANGED');
     return { credited: true, paidUntil };
   });
-  if (result.credited && result.paidUntil) notifyPurchaseConfirmed(order.tenantId, order.planCode, result.paidUntil);
+  if (result.credited && result.paidUntil) {
+    notifyPurchaseConfirmed(order.tenantId, order.planCode, result.paidUntil);
+    trackMembershipPayment({ tenantId: order.tenantId, paymentId: payment.id, amountArs: payment.amount, renewal: false });
+  }
   return result;
 }

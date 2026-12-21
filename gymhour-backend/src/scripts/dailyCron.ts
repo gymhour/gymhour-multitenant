@@ -13,6 +13,7 @@
 // Para ver el alcance sin escribir ni enviar nada: node prisma/runCron.js --tarea=<nombre>
 import 'dotenv/config'; // ANTES de todo: email.service lee SMTP_* a nivel de módulo
 import prisma from '../models/Prisma.js';
+import { settleMetaEvents } from '../services/metaEvents.service.js';
 import { runMercadoPagoMaintenance } from '../services/mercadoPagoMaintenance.service.js';
 import { runRebillMaintenance } from '../services/rebillMaintenance.service.js';
 import { runAllTenantDailyTasks } from '../services/tenantJobs.service.js';
@@ -44,6 +45,9 @@ async function main(): Promise<number> {
         mercadoPago = { error: (error as Error).message };
     }
     const erroresMercadoPago = 'error' in mercadoPago ? 1 : mercadoPago.errores.length;
+
+    // Las renovaciones que se acreditaron recién mandan su evento a Meta: se espera antes de terminar el proceso.
+    await settleMetaEvents();
 
     console.log('[cron] rebill', JSON.stringify(rebill, null, 2));
     console.log('[cron] resultado', JSON.stringify(resultado, null, 2));

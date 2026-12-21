@@ -11,6 +11,7 @@ import { tenantPlanAccess } from '../services/planAccess.service.js';
 import { activateCardOrder, cardPaymentIsForOrder, ensureRebillOrderPlan, logCardMismatch } from '../services/cardOrder.service.js';
 import { notifyPurchaseConfirmed, notifySubscriptionPaused } from '../services/billingNotifications.service.js';
 import { cancelTenantSubscriptions, collectAfterCardUpdate, liveSubscriptionOrders } from '../services/tenantSubscription.service.js';
+import { trackMembershipPayment } from '../services/metaEvents.service.js';
 import { confirmPaidPlanChangePayment } from './billingChange.Controller.js';
 
 const findPlan = (code: unknown) => BILLING_CATALOG.find(plan => plan.code === code);
@@ -163,7 +164,10 @@ export async function confirmCard(req: Request, res: Response): Promise<void> {
     res.status(409).json({ message: 'Rebill no confirmó este pago para el plan y la cuenta seleccionados.' }); return;
   }
   const { activated, paidUntil } = await systemPrisma.$transaction(tx => activateCardOrder(tx, order, payment, subscription));
-  if (activated) notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
+  if (activated) {
+    notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
+    trackMembershipPayment({ tenantId: order.tenantId, paymentId: payment.id, amountArs: payment.amount, renewal: false });
+  }
   res.json({ paidUntil });
 }
 

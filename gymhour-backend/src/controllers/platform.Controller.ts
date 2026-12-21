@@ -13,6 +13,7 @@ import { paidUntilFromPurchase } from '../services/billingCatalog.service.js';
 import { notifyPurchaseConfirmed, notifySubscriptionCancelled } from '../services/billingNotifications.service.js';
 import { activateCardOrder, cardPaymentMatchesOrder } from '../services/cardOrder.service.js';
 import { cancelAllDebits } from '../services/automaticDebit.service.js';
+import { trackMembershipPayment } from '../services/metaEvents.service.js';
 import { mercadoPagoHealthSummary } from '../services/mercadoPagoAlerts.service.js';
 import { fetchRebillPayment, fetchRebillSubscription } from '../services/rebill.service.js';
 import {
@@ -491,6 +492,9 @@ export async function linkUnlinkedPayment(req: Request, res: Response): Promise<
   const skipped = renewals.length - credited.length;
   await auditPlatform(req, { ...audit, outcome: 'SUCCESS', metadata: { ...metadata, renewalsCredited: credited.length, renewalsSkipped: skipped } });
   notifyPurchaseConfirmed(order.tenantId, order.planCode, paidUntil);
+  for (const payment of [first, ...credited]) {
+    trackMembershipPayment({ tenantId: order.tenantId, paymentId: payment.id, amountArs: payment.amount, renewal: payment !== first });
+  }
   res.json({ orderId: order.id, paidUntil, renewalsCredited: credited.length, renewalsSkipped: skipped });
 }
 

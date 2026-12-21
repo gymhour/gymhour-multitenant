@@ -686,6 +686,10 @@ Solo las relacionadas con este documento. La lista completa está en `gymhour-ba
 | `MP_WEBHOOK_SECRET` | Backend | Firma de los avisos de Mercado Pago | No se valida la firma; los avisos se verifican igual contra la API |
 | `API_PUBLIC_URL` | Backend | URL pública https de la API: vuelta de OAuth y avisos | La conexión con Mercado Pago no está disponible |
 | `MP_TEST_MODE` | Backend | `true` en el sandbox | Modo real: solo acepta cuentas reales |
+| `CLOUDINARY_FOLDER` | Backend, solo fuera de producción | Carpeta propia del entorno (`test`). Evita pisar o borrar archivos de producción | En desarrollo usa `dev`. En los demás, `tenants/<id>/`, la de producción |
+| `META_PIXEL_ID`, `META_CAPI_ACCESS_TOKEN` | Backend (API y cron), nunca al frontend | Eventos para Meta Ads desde el servidor | No se mandan; el registro y los pagos siguen igual |
+| `META_TEST_EVENT_CODE` | Backend, solo para probar | Los eventos aparecen en "Probar eventos" de Meta | Van sin código de prueba, como corresponde en producción |
+| `REACT_APP_META_PIXEL_ID` | Build del frontend | Píxel de Meta en el registro y el onboarding | No se carga |
 
 En Rebill hay que crear un webhook HTTPS a `/billing/webhooks/rebill` con `payment.created`, `payment.updated` y `subscription.updated`. La configuración de Mercado Pago está en `gymhour-backend/MERCADOPAGO.md`, "Puesta en marcha".
 
@@ -705,6 +709,7 @@ En Rebill hay que crear un webhook HTTPS a `/billing/webhooks/rebill` con `payme
 | `20261119000200_mercadopago_payments` | `MercadoPagoAccount`, `MercadoPagoOAuthState`, `CuotaPago` y `MercadoPagoPendingNotification` | Ninguno |
 | `20261119000300_mercadopago_debits` | `DebitoAutomatico` | Ninguno |
 | `20261215000100_rebill_order_plans` | `TenantBillingOrder.rebillPlanId`, con índice único | Ninguno. Las compras pendientes reciben su plan la próxima vez que el admin abre el pago. |
+| `20261220000100_meta_events` | `MetaEvent` y `MetaAttribution`, para la medición de Meta Ads | Ninguno. Si falta, el registro y los pagos siguen igual y no se manda ningún evento. |
 
 Las migraciones se aplican a mano: Railway no tiene pre-deploy. Hasta `20261110000100` están aplicadas en producción. Las tres de cobros a socios, de la rama `feature-mercadopago`, todavía no: son aditivas y se pueden aplicar justo antes del merge.
 
@@ -745,10 +750,12 @@ npm run dev
 | `lateFee.test.ts` | Recargo por atraso: cálculo, Ajustes y pago manual |
 | `authToken.test.ts` | Sesión: `401` con un token inválido y `503` cuando falla la base, para que el frontend no cierre la sesión |
 | `mercadoPagoClient.test.ts`, `mercadoPagoAccount.test.ts`, `memberPayments.test.ts`, `automaticDebit.test.ts`, `mercadoPagoWebhook.test.ts` | Cobros a socios con Mercado Pago. Detalle en `gymhour-backend/MERCADOPAGO.md`, "Tests". |
+| `metaEvents.test.ts`, `metaEventsWiring.test.ts` | Medición para Meta Ads. Detalle en `gymhour-backend/META_EVENTS.md`, "Tests". |
+| `cloudinaryFolders.test.ts` | Carpeta de Cloudinary por entorno: un entorno de prueba no pisa ni borra archivos de producción |
 
 `npm test` también ejecuta `multitenant.integration.test.ts`, que aplica migraciones sobre `TEST_DATABASE_URL`. Para correr solo lo que usa Prisma simulado, indicá los archivos: `npx vitest run test/billing.test.ts`.
 
-**Sin cobertura automatizada:** `confirm-card`, `createCycleFee`, `requireStudentCapacity`, el resto de las acciones de `platform.Controller.ts` y los templates de mail. En el frontend, `CuotasUsuarios`, `SignUp` y `PlatformApp` no tienen tests, y de `ImportUsuariosModal` solo está cubierto el formato de fechas.
+**Sin cobertura automatizada:** `confirm-card`, `createCycleFee`, `requireStudentCapacity`, el resto de las acciones de `platform.Controller.ts` y los templates de mail. En el frontend, `CuotasUsuarios` y `PlatformApp` no tienen tests. De `ImportUsuariosModal` solo está cubierto el formato de fechas, y de `SignUp` y `Onboarding`, la medición de Meta.
 
 ## 16. Puntos de atención
 
@@ -821,7 +828,7 @@ Falta probarlos en sandbox y aplicar la migración.
   - Se corrigió en la rama `feature-mercadopago` (23 de noviembre de 2026). Producción lo sigue mostrando mal hasta el merge.
 - **Período manual con baja programada:** cambia `paidUntil` y la siguiente renovación por webhook falla con `SCHEDULED_DOWNGRADE_PERIOD_CHANGED`. Se decidió dejarlo: es muy poco probable.
 - **Dashboard:** el histórico de ingresos lee todas las cuotas pagadas y agrupa en memoria. Revisar si crece el volumen.
-- **CSP en Vercel:** el frontend corre en Vercel, y la Content Security Policy de `gymhour-frontend/vercel.json` bloqueaba el checkout de Rebill en producción. Hoy permite los iframes de `*.rebill.com` y el script e iframe de antifraude de `*.online-metrix.net`. Si Rebill suma otro dominio, la consola del navegador lo muestra como "violates the following Content Security Policy directive" y hay que agregarlo ahí.
+- **CSP en Vercel:** el frontend corre en Vercel, y la Content Security Policy de `gymhour-frontend/vercel.json` bloqueaba el checkout de Rebill en producción. Hoy permite los iframes de `*.rebill.com` y el script e iframe de antifraude de `*.online-metrix.net`. Si Rebill suma otro dominio, la consola del navegador lo muestra como "violates the following Content Security Policy directive" y hay que agregarlo ahí. También permite el script de `connect.facebook.net`, para el píxel de Meta.
 
 ### Lista para producción
 
@@ -841,6 +848,8 @@ Falta probarlos en sandbox y aplicar la migración.
 - [ ] Sandbox: compra con tarjeta y transferencia pagadas con un email distinto al de la cuenta.
 - [ ] Sandbox: `GET /v3/plans/:id` devuelve la metadata del plan de la compra, y `POST /v3/payments/search` sin `search` lista los pagos de la cuenta con `createdAt` y `metadata`.
 - [ ] `20261215000100_rebill_order_plans` aplicada a mano en producción antes del deploy.
+- [ ] Medición de Meta Ads: `20261220000100_meta_events` aplicada a mano antes del deploy, y `META_PIXEL_ID` y `META_CAPI_ACCESS_TOKEN` en la API y el cron, sin `META_TEST_EVENT_CODE`. Ver `gymhour-backend/META_EVENTS.md`.
+- [ ] `CLOUDINARY_FOLDER` sin definir en producción, y con `test` en el entorno de prueba.
 - [ ] Mails de compra, renovación, cobro fallido, pausa y cancelación, con un admin de email real.
 
 ## 17. Documentación y código desactualizados

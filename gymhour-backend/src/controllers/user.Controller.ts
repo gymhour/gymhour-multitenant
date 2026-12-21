@@ -11,6 +11,7 @@ import { isForbiddenSelfRoleChange } from "../services/userRole.service.js";
 import { feeDateString, feeNextDay, feePeriod, parseFeeDate } from '../services/feeDates.service.js';
 import { buildImportedFeeCycle, localFeeToday } from '../services/feeCycle.service.js';
 import { cancelDebitForUser, onUserPlanChange } from '../services/automaticDebit.service.js';
+import { trackMembersLoaded } from '../services/metaEvents.service.js';
 
 // Si el socio tiene débito automático, se da de baja en Mercado Pago antes de la baja o la eliminación
 // en Gymhour. Si Mercado Pago no lo confirma, no se sigue: el socio no puede quedar con un débito activo.
@@ -458,6 +459,7 @@ export const createUser = async (req: Request, res: Response): Promise<void> => 
         }
 
         res.status(201).json(user);
+        if (req.tenant && user.role === 'STUDENT') trackMembersLoaded(req, req.tenant.id, 1);
     } catch (error: any) {
         if (error.code === 'P2002') {
             if (error.meta?.target?.includes('email')) {
@@ -1457,6 +1459,8 @@ export const importUsers = async (req: Request, res: Response): Promise<void> =>
         }, { maxWait: 10_000, timeout: 60_000 });
 
         res.status(201).json({ message: 'ok', count, cuotasCreadas: cuotasPorEmail.size });
+        // La importación solo crea alumnos.
+        if (req.tenant) trackMembersLoaded(req, req.tenant.id, count);
     } catch (error: any) {
         respondUnexpected(res, error, "importar los usuarios");
     }

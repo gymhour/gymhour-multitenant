@@ -56,6 +56,7 @@ import { useAuth } from './context/AuthContext';
 import SubscriptionExpired, { rememberSubscriptionReturnPath } from './Components/SubscriptionExpired/SubscriptionExpired';
 import SubscriptionRenewalStatusBar, { PaymentIssueStatusBar, renewalDaysRemaining } from './Components/SubscriptionExpired/SubscriptionRenewalStatusBar';
 import TrialStatusBar from './Components/TrialStatusBar/TrialStatusBar';
+import { trackPageView } from './services/metaPixel';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 function App() {
@@ -70,6 +71,8 @@ function App() {
   const appContentRef = useRef(null);
   // Página a la que vuelve el botón "Volver" de la suscripción.
   useEffect(() => { rememberSubscriptionReturnPath(`${pathname}${search}`); }, [pathname, search]);
+  // Píxel de Meta: solo mide el registro y el onboarding.
+  useEffect(() => { trackPageView(pathname); }, [pathname]);
   const appPath = /^\/(admin|entrenador|alumno)(\/|$)/.test(pathname);
   const reminderDays = renewalDaysRemaining(tenant?.billing);
   const showRenewalBar = Boolean(user?.role === 'ADMIN' && appPath && reminderDays !== null);

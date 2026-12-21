@@ -4,6 +4,7 @@ import { generateKioskToken, hashKioskToken } from '../services/kioskAuth.servic
 import { respondUnexpected } from '../services/apiError.service.js';
 import { deleteImage, getTenantLogoUrl, uploadImageBuffer } from '../services/cloudinary.service.js';
 import { parseLateFeeSettings } from '../services/lateFee.service.js';
+import { trackRegistrationCompleted } from '../services/metaEvents.service.js';
 
 const normalizeSlug = (value: unknown): string => String(value ?? '')
   .trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -157,9 +158,12 @@ export const completeOnboarding = async (req: Request, res: Response): Promise<v
       }
     }
     const logoUrl = getTenantLogoUrl(uploadedPublicId);
+    // Solo la primera vez que se completa: volver a guardar el onboarding no es un registro nuevo.
+    const metaEvent = current.onboardingCompleted ? null : await trackRegistrationCompleted(req, tenantId);
     res.json({
       tenant: { id: tenantId, name, slug },
       settings: { ...settings, logoUrl },
+      metaEvent,
     });
   } catch (error) {
     if (uploadedPublicId) {

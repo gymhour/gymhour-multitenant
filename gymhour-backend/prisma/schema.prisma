@@ -97,6 +97,8 @@ model Tenant {
   mercadoPagoAccount      MercadoPagoAccount?
   memberPayments          CuotaPago[]
   automaticDebits         DebitoAutomatico[]
+  metaEvents              MetaEvent[]
+  metaAttribution         MetaAttribution?
 
   @@index([status, createdAt])
 }
@@ -481,6 +483,39 @@ model TrialLogin {
 
   @@index([tenantId, createdAt])
   @@index([tenantId, userId, createdAt])
+}
+
+// --- Medición para Meta Ads (ver META_EVENTS.md) ---
+
+// Evento reservado para Meta. El ID es el `event_id`, el mismo que usa el píxel del navegador. La clave única
+// impide repetirlo: "<gimnasio>:<evento>", y en los pagos de la membresía también el ID del pago.
+model MetaEvent {
+  id        String    @id @db.VarChar(36)
+  tenantId  Int
+  eventName String    @db.VarChar(40)
+  dedupeKey String    @unique @db.VarChar(191)
+  // PENDIENTE, ENVIADO, FALLIDO u OMITIDO (la API de Conversiones no está configurada).
+  status    String    @default("PENDIENTE") @db.VarChar(20)
+  attempts  Int       @default(0)
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([status, createdAt])
+}
+
+// De dónde vino el registro del gimnasio. Se usa en los eventos que llegan después sin la persona del otro lado,
+// como un pago avisado por webhook.
+model MetaAttribution {
+  tenantId  Int      @id
+  fbp       String?  @db.VarChar(100)
+  fbc       String?  @db.VarChar(500)
+  clientIp  String?  @db.VarChar(45)
+  userAgent String?  @db.VarChar(500)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 }
 
 model TenantDeletionJob {

@@ -30,6 +30,8 @@ Los archivos `.env` no se versionan. La plantilla `.env.example` sí forma parte
 
 El cobro de cuotas a socios con Mercado Pago (botón de pago, débito automático y recargo por atraso) necesita su propia configuración: la cuenta de Mercado Pago de Gymhour, sus apps de test y de producción, y las variables `MP_*` y `API_PUBLIC_URL`. Ver [`gymhour-backend/MERCADOPAGO.md`](gymhour-backend/MERCADOPAGO.md).
 
+La medición para Meta Ads (píxel y API de Conversiones) es opcional: sin las variables `META_*` queda apagada. Ver [`gymhour-backend/META_EVENTS.md`](gymhour-backend/META_EVENTS.md).
+
 ## Desarrollo
 
 Ejecutá cada proceso en una terminal diferente:

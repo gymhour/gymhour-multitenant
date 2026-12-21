@@ -67,13 +67,18 @@ describe('vuelta de Mercado Pago (callback)', () => {
   it('guarda los tokens cifrados y canjea el code con el verificador', async () => {
     const { state } = await begin();
     const verifier = openSecret(db.mercadoPagoOAuthState.rows[0].codeVerifierEnc, key());
-    await expect(completeConnection(state, 'TG-code')).resolves.toEqual({ tenantId: 7 });
+    await expect(completeConnection(state, 'TG-code')).resolves.toEqual({ tenantId: 7, firstConnection: true });
     expect(mp.exchangeAuthorizationCode).toHaveBeenCalledWith('TG-code', verifier);
     const [account] = db.mercadoPagoAccount.rows;
     expect(account).toMatchObject({ tenantId: 7, mpUserId: '99', status: 'CONNECTED', nickname: 'GIMNASIO', liveMode: true });
     expect(account.accessTokenEnc).not.toContain('APP_USR-access');
     expect(openSecret(account.accessTokenEnc, key())).toBe('APP_USR-access');
     expect(openSecret(account.refreshTokenEnc, key())).toBe('TG-refresh');
+  });
+
+  it('reconectar la misma cuenta no es una conexión nueva', async () => {
+    await completeConnection((await begin()).state, 'TG-code');
+    await expect(completeConnection((await begin()).state, 'TG-code')).resolves.toEqual({ tenantId: 7, firstConnection: false });
   });
 
   it('el state se usa una sola vez y vence', async () => {
@@ -124,7 +129,7 @@ describe('vuelta de Mercado Pago (callback)', () => {
     await expect(completeConnection((await begin()).state, 'TG-code')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGE_BLOCKED' });
     // Reconectar la misma cuenta sí se puede.
     mp.exchangeAuthorizationCode.mockResolvedValue({ accessToken: 'APP_USR-nuevo', refreshToken: 'TG-3', userId: '99', expiresIn: 100, liveMode: true, scope: '' });
-    await expect(completeConnection((await begin()).state, 'TG-code')).resolves.toEqual({ tenantId: 7 });
+    await expect(completeConnection((await begin()).state, 'TG-code')).resolves.toEqual({ tenantId: 7, firstConnection: false });
   });
 });
 
