@@ -3,7 +3,8 @@ import type { Request, Response } from 'express';
 import { systemPrisma } from '../models/Prisma.js';
 import { respondUnexpected } from '../services/apiError.service.js';
 import { authServices } from '../services/auth.service.js';
-import { sendResetPasswordEmail, sendVerificationEmail, sendWelcomeEmail } from '../services/email.service.js';
+import { sendResetPasswordEmail, sendVerificationEmail } from '../services/email.service.js';
+import { sendTrialWelcomeEmail } from '../services/trialEmails.service.js';
 import { comparePassword, hashPassword } from '../services/password.service.js';
 import { getTenantLogoUrl } from '../services/cloudinary.service.js';
 import { tenantPlanAccess } from '../services/planAccess.service.js';
@@ -168,7 +169,8 @@ export const verifyEmail = async (req: Request, res: Response): Promise<void> =>
     });
     if (!updated.count) { res.status(400).json({ message: 'El enlace ya fue utilizado.' }); return; }
     if (process.env.NODE_ENV !== 'test') {
-      try { await sendWelcomeEmail(user.email, user.nombre ?? ''); } catch (error) {
+      // Bienvenida del admin, primer mail de la secuencia de la prueba. Si no verifica, la manda el cron.
+      try { await sendTrialWelcomeEmail(user.ID_Usuario); } catch (error) {
         console.error('No se pudo enviar el email de bienvenida:', error);
       }
     }

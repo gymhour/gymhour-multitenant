@@ -58,7 +58,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!static/|asset-manifest.json|manifest.json|favicon.ico|logo_192.png|logo_512.png|maskable_512.png|apple-touch-icon.png).*)",
+      "source": "/((?!static/|email/|asset-manifest.json|manifest.json|favicon.ico|logo_192.png|logo_512.png|maskable_512.png|apple-touch-icon.png).*)",
       "destination": "/index.html"
     }
   ]

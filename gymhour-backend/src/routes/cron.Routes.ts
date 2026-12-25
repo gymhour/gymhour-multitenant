@@ -4,6 +4,7 @@ import { runMercadoPagoMaintenance } from '../services/mercadoPagoMaintenance.se
 import { runRebillMaintenance } from '../services/rebillMaintenance.service.js';
 import { retryPendingTenantDeletions } from '../services/tenantDeletion.service.js';
 import { cleanupExpiredPlatformAuth } from '../services/platformSecurity.service.js';
+import { runTrialEmails } from '../services/trialEmails.service.js';
 
 const cronRouter = express.Router();
 
@@ -38,14 +39,16 @@ cronRouter.get("/nightly", async (req: Request, res: Response) => {
   }
 });
 
-// Recordatorios por email (turno del día · cuota por vencer · inactividad).
+// Recordatorios por email (turno del día · cuota por vencer · inactividad) y mails de la prueba gratuita.
 // Agendar 1 vez al día a la mañana en hPanel:
 //   curl -s -H "Authorization: Bearer <CRON_SECRET>" https://<tu-api>/cron/reminders
 cronRouter.get("/reminders", async (req: Request, res: Response) => {
   if (!requireCronSecret(req, res)) return;
   try {
     const tenants = await runAllTenantReminderTasks();
-    res.status(200).json({ ok: true, tenants });
+    // Mails de la prueba gratuita. Si dailyCron.ts ya los mandó hoy, la tabla TrialEmail evita repetirlos.
+    const trialEmails = await runTrialEmails();
+    res.status(200).json({ ok: true, tenants, trialEmails });
   } catch (e: any) {
     console.error("[cron/reminders] error:", e);
     res.status(500).json({ ok: false, error: e?.message ?? String(e) });

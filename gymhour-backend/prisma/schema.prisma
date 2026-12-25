@@ -69,6 +69,7 @@ model Tenant {
   media                   MediaAsset[]
   users                   User[]
   trialLogins             TrialLogin[]
+  trialEmails             TrialEmail[]
   plans                   Plan[]
   fees                    Cuota[]
   expenses                Gasto[]
@@ -485,6 +486,20 @@ model TrialLogin {
   @@index([tenantId, userId, createdAt])
 }
 
+// Mails de la prueba gratuita que ya se le mandaron a un gimnasio (ver trialEmails.service.ts).
+// La clave única impide mandar dos veces el mismo paso, aunque el cron corra dos veces.
+model TrialEmail {
+  id         Int      @id @default(autoincrement())
+  tenantId   Int
+  step       String   @db.VarChar(20)
+  recipients Int      @default(0)
+  sentAt     DateTime @default(now())
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, step])
+  @@index([tenantId, sentAt])
+}
+
 // --- Medición para Meta Ads (ver META_EVENTS.md) ---
 
 // Evento reservado para Meta. El ID es el `event_id`, el mismo que usa el píxel del navegador. La clave única
@@ -555,6 +570,8 @@ model User {
   emailVerificationHash String?                   @unique
   emailVerificationExpiry DateTime?
   setupGuideDismissedAt DateTime?
+  // El admin se dio de baja de los mails de la prueba gratuita. No afecta los mails de cobro.
+  trialEmailsOptOutAt   DateTime?
   tenant                Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   fechaRegistro         DateTime?                 @default(now())
   fechaInicioCobro      DateTime?

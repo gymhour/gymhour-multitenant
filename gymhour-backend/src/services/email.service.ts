@@ -11,7 +11,10 @@ const transporter = nodemailer.createTransport({
 });
 
 // `replyTo`: a quién le llega la respuesta, por ejemplo el email de contacto del gimnasio.
-export async function sendEmail(to: string, subject: string, html: string, options: { replyTo?: string } = {}): Promise<void> {
+// `text`: versión en texto plano. `headers`: encabezados extra, como List-Unsubscribe.
+type SendEmailOptions = { replyTo?: string; text?: string; headers?: Record<string, string> };
+
+export async function sendEmail(to: string, subject: string, html: string, options: SendEmailOptions = {}): Promise<void> {
   const info = await transporter.sendMail(
     {
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
@@ -19,6 +22,8 @@ export async function sendEmail(to: string, subject: string, html: string, optio
       subject,
       html,
       ...(options.replyTo ? { replyTo: options.replyTo } : {}),
+      ...(options.text ? { text: options.text } : {}),
+      ...(options.headers ? { headers: options.headers } : {}),
     });
   // Visibilidad en runtime logs: a quién se envió y si el servidor lo aceptó/rechazó.
   console.log('[email] enviado', {

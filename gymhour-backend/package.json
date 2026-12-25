@@ -21,7 +21,8 @@
     "ai:tenant": "node scripts/configureAiTenant.mjs",
     "platform-admin": "node scripts/platformAdmin.mjs",
     "rebill:check": "node scripts/rebillSandboxCheck.mjs",
-    "mp:renovar-token": "node dist/scripts/mercadoPagoRefreshToken.js"
+    "mp:renovar-token": "node dist/scripts/mercadoPagoRefreshToken.js",
+    "mails:preview": "tsc && node dist/scripts/previewTrialEmails.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"
