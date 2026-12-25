@@ -103,7 +103,7 @@ gymhour-multitenant/
 
 **Onboarding.** `ProtectedRoute` obliga a un admin sin onboarding a completarlo. `PUT /tenant/onboarding` exige nombre y apellido, nombre del gimnasio, celular, logo PNG/JPG/WebP, color, titular de la cuenta y alias o CBU. Ahí se define el slug real.
 
-**Verificación de email: no bloquea.** El registro ya devuelve un JWT válido y el login funciona sin verificar; un test de integración lo exige así. El enlace abre `/verify-email`, marca `emailVerifiedAt`, envía el mail de bienvenida y lleva al onboarding. Los usuarios creados por otras vías quedan verificados por el default del campo.
+**Verificación de email: no bloquea.** El registro ya devuelve un JWT válido y el login funciona sin verificar; un test de integración lo exige así. El enlace abre `/verify-email`, marca `emailVerifiedAt`, envía la bienvenida del admin (primer mail de la [secuencia de la prueba](#mails-de-la-prueba-gratuita)) y lleva al onboarding. Si no verifica, la bienvenida la manda el cron a las 12 horas del alta. Los usuarios creados por otras vías quedan verificados por el default del campo.
 
 ## 5. Prueba gratuita y estados de suscripción
 
@@ -151,6 +151,31 @@ stateDiagram-v2
 | Webhook de Rebill | Siempre se procesa |
 
 `SUSPENDED` es independiente y tiene prioridad: el gimnasio responde `403` aunque tenga el pago al día, el login no lo encuentra y sus JWT quedan invalidados.
+
+### Mails de la prueba gratuita
+
+`trialEmails.service.ts` les escribe a los admins de los gimnasios en prueba cada 3 días, para que configuren el gimnasio y elijan un plan. Las plantillas están en `trialEmailTemplates.service.ts`.
+
+| Día | Paso | Contenido |
+|-----|------|-----------|
+| 0 | `WELCOME` | Bienvenida con los tres primeros pasos. Sale al verificar el email o, si no lo verifica, con el cron a las 12 horas del alta |
+| 3 | `MEMBERS` | Cargar planes y socios con el Excel. Si ya tiene socios con plan: clases o rutinas |
+| 6 | `CHECK_IN` | Pantalla de ingreso. Si ya registra ingresos: Asistencias. Si no tiene socios: cargarlos |
+| 9 | `PAYMENTS` | Cuotas automáticas, avisos a socios, Mercado Pago, predictor de bajas e IA |
+| 12 | `LAST_DAYS` | Resumen de uso (socios, ingresos, cuotas cobradas) y planes. Sin uso: ofrece ayuda por WhatsApp |
+| 14 | `EXPIRED` | La prueba terminó y los datos siguen guardados. Sale apenas vence `trialEndsAt` |
+| 17 | `FEEDBACK` | Qué le faltó, para responder por WhatsApp |
+
+- **Quién lo recibe:** los `ADMIN` activos de gimnasios `ACTIVE` con prueba, sin `paidUntil` y sin `billingExempt`. Se corta apenas el gimnasio paga. También les llega a quienes no verificaron el email.
+- **Días:** de calendario en hora de Argentina, desde el inicio de la prueba (`trialEndsAt` − 14 días).
+- **Sin repeticiones:** la tabla `TrialEmail` tiene un único `(tenantId, step)` y el paso se reserva antes de mandar. Si no sale ningún mail, la reserva se borra y se reintenta al día siguiente.
+- **Si el cron se atrasa:** manda solo el último paso vencido, nunca uno anterior a otro ya enviado y nunca dos el mismo día (20 horas de separación). Después del día 20 no manda nada.
+- **Sin actividad:** si `Tenant.lastActivityAt` tiene más de 4 días, los mails de los días 3, 6 y 9 suman una oferta de ayuda por WhatsApp.
+- **Baja:** el pie trae un link firmado con `JWT_SECRET` a `GET /auth/trial-emails/unsubscribe`, que pide confirmar; `POST` marca `User.trialEmailsOptOutAt`. El mail también lleva `List-Unsubscribe` con un clic. La baja no afecta los mails de cobro. Sin `API_PUBLIC_URL`, el mail sale sin link de baja.
+- **Logo:** se publica con el frontend en `public/email/logo-gymhour.png` (la carpeta `email/` está excluida de las redirecciones de `vercel.json`). El mail lo toma de `FRONTEND_URL`; sin esa variable, muestra el nombre en texto.
+- **Vista previa:** `npm run mails:preview -- <carpeta>` escribe cada variante con datos de ejemplo y un `index.html` para verlas en computadora y celular.
+
+El mail de bienvenida anterior (`sendWelcomeEmail`) queda solo para los socios que el admin da de alta.
 
 ### Frontend
 
@@ -592,7 +617,9 @@ Se eliminaron: ya no existen `Plan.sesionesGracia` ni `Cuota.planSesionesGraciaS
 | Recordatorios | Cuota por vencer | Vence en exactamente 3 días, una vez por cuota |
 | Recordatorios | Inactividad | Última asistencia hace exactamente 15 días |
 
-Después de los gimnasios, `dailyCron.ts` y `GET /cron/nightly` corren `runMercadoPagoMaintenance` para **todos** los gimnasios conectados a Mercado Pago, también los bloqueados:
+Después de los gimnasios, `dailyCron.ts` y `GET /cron/reminders` corren `runTrialEmails`, los [mails de la prueba gratuita](#mails-de-la-prueba-gratuita). Va aparte porque también les escribe a los gimnasios vencidos, que el bloque anterior se saltea.
+
+Después, `dailyCron.ts` y `GET /cron/nightly` corren `runMercadoPagoMaintenance` para **todos** los gimnasios conectados a Mercado Pago, también los bloqueados:
 
 1. Renueva tokens.
 2. Resuelve pagos sin confirmar.
@@ -613,6 +640,8 @@ Ver `gymhour-backend/MERCADOPAGO.md`.
 |---------------|-------|----------|
 | `POST /auth/verify-email` | Público | Confirma el email y devuelve un JWT |
 | `POST /auth/resend-verification` | Público | Reenvía el enlace |
+| `GET /auth/trial-emails/unsubscribe` | Público, con link firmado | Página que confirma la baja de los mails de la prueba |
+| `POST /auth/trial-emails/unsubscribe` | Público, con link firmado | Da la baja. También lo usa el botón de baja de Gmail |
 | `GET /billing/catalog` | Admin | Planes, socios activos, estado y última orden |
 | `POST /billing/orders` | Admin | Inicia una compra |
 | `POST /billing/orders/:id/confirm-card` | Admin | Confirma el primer pago con tarjeta |
@@ -710,6 +739,7 @@ En Rebill hay que crear un webhook HTTPS a `/billing/webhooks/rebill` con `payme
 | `20261119000300_mercadopago_debits` | `DebitoAutomatico` | Ninguno |
 | `20261215000100_rebill_order_plans` | `TenantBillingOrder.rebillPlanId`, con índice único | Ninguno. Las compras pendientes reciben su plan la próxima vez que el admin abre el pago. |
 | `20261220000100_meta_events` | `MetaEvent` y `MetaAttribution`, para la medición de Meta Ads | Ninguno. Si falta, el registro y los pagos siguen igual y no se manda ningún evento. |
+| `20261225000100_trial_emails` | `User.trialEmailsOptOutAt` y la tabla `TrialEmail` | Ninguno. **Aplicarla antes de desplegar:** Prisma lee `User` con la columna nueva y, si falta, fallan todas las consultas de usuarios. |
 
 Las migraciones se aplican a mano: Railway no tiene pre-deploy. Hasta `20261110000100` están aplicadas en producción. Las tres de cobros a socios, de la rama `feature-mercadopago`, todavía no: son aditivas y se pueden aplicar justo antes del merge.
 

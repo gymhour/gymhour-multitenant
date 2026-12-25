@@ -2,6 +2,7 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { authMethods } from '../controllers/auth.Controller.js';
 import { authenticateToken } from '../services/auth.service.js';
+import { confirmTrialUnsubscribe, showTrialUnsubscribe } from '../controllers/trialEmail.Controller.js';
 
 const authRouter = express.Router();
 
@@ -33,5 +34,8 @@ authRouter.post('/tenants/:slug/forgot-password', forgotPasswordLimiter, authMet
 authRouter.post("/reset-password", authMethods.resetPassword);
 authRouter.put("/change-password", authenticateToken, authMethods.changePassword);
 authRouter.get('/me', authenticateToken, authMethods.me);
+// Link de baja de los mails de la prueba gratuita (ver trialEmails.service.ts).
+authRouter.get('/trial-emails/unsubscribe', showTrialUnsubscribe);
+authRouter.post('/trial-emails/unsubscribe', forgotPasswordLimiter, confirmTrialUnsubscribe);
 
 export default authRouter;

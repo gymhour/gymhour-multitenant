@@ -1,22 +1,15 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import SidebarMenu from '../../../Components/SidebarMenu/SidebarMenu'
 import apiService from '../../../services/apiService'
 import './PlanesAdmin.css'
 import PrimaryButton from '../../../Components/utils/PrimaryButton/PrimaryButton'
-import { ChevronDown, Copy, Edit, Trash2, X } from 'lucide-react'
-import CustomInput from '../../../Components/utils/CustomInput/CustomInput'
+import { Copy, Edit, Trash2 } from 'lucide-react'
 import LoaderFullScreen from '../../../Components/utils/LoaderFullScreen/LoaderFullScreen'
 import ConfirmationPopup from '../../../Components/utils/ConfirmationPopUp/ConfirmationPopUp'
 import { toast } from 'react-toastify'
 import EmptyState from '../../../Components/utils/EmptyState/EmptyState'
 import { useSearchParams } from 'react-router-dom'
-
-const parseDuration = value => {
-  const legacy = { SEMANAL: ['WEEKS', 1], MENSUAL: ['MONTHS', 1], BIMESTRAL: ['MONTHS', 2], TRIMESTRAL: ['MONTHS', 3], SEMESTRAL: ['MONTHS', 6], ANUAL: ['MONTHS', 12] }
-  const match = /^(WEEKS|MONTHS):(\d+)$/.exec(value || '')
-  const [unit, count] = match ? [match[1], Number(match[2])] : (legacy[value] || legacy.MENSUAL)
-  return { unit, count }
-}
+import PlanFormModal, { parseDuration } from '../../../Components/PlanFormModal/PlanFormModal'
 
 const durationLabel = value => {
   const { unit, count } = parseDuration(value)
@@ -28,13 +21,6 @@ const PlanesAdmin = () => {
   const [planes, setPlanes] = useState([])
   const [loading, setLoading] = useState(false)
   const [showModal, setShowModal] = useState(false)
-  const [nuevoNombre, setNuevoNombre] = useState('')
-  const [nuevoPrecio, setNuevoPrecio] = useState('')
-  const [nuevaDesc, setNuevaDesc] = useState('')
-  const [duracionUnidad, setDuracionUnidad] = useState('MONTHS')
-  const [duracionCantidad, setDuracionCantidad] = useState(1)
-  const [sesionesTotales, setSesionesTotales] = useState('')
-  const [requiereTurno, setRequiereTurno] = useState(true)
   const [toDelete, setToDelete] = useState(null)
   const [editingPlan, setEditingPlan] = useState(null)
 
@@ -58,13 +44,6 @@ const PlanesAdmin = () => {
   // Abrir modal para crear
   const handleCreate = () => {
     setEditingPlan(null)
-    setNuevoNombre('')
-    setNuevoPrecio('')
-    setNuevaDesc('')
-    setDuracionUnidad('MONTHS')
-    setDuracionCantidad(1)
-    setSesionesTotales('')
-    setRequiereTurno(true)
     setShowModal(true)
   }
 
@@ -81,60 +60,13 @@ const PlanesAdmin = () => {
   // Abrir modal para editar
   const handleEdit = (plan) => {
     setEditingPlan(plan)
-    setNuevoNombre(plan.nombre)
-    setNuevoPrecio(plan.precio)
-    setNuevaDesc(plan.desc || '')
-    const duration = parseDuration(plan.duracion)
-    setDuracionUnidad(duration.unit)
-    setDuracionCantidad(duration.count)
-    setSesionesTotales(plan.sesionesTotales ?? '')
-    setRequiereTurno(plan.requiereTurno !== false)
     setShowModal(true)
   }
 
-  // Cerrar modal y reset
-  const handleClose = () => {
-    setEditingPlan(null)
-    setNuevoNombre('')
-    setNuevoPrecio('')
-    setNuevaDesc('')
-    setDuracionUnidad('MONTHS')
-    setDuracionCantidad(1)
-    setSesionesTotales('')
-    setRequiereTurno(true)
+  const handleClose = useCallback(() => {
     setShowModal(false)
-  }
-
-  // Crear o actualizar plan
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    setLoading(true)
-    const body = {
-      nombre: nuevoNombre,
-      precio: Number(nuevoPrecio),
-      desc: nuevaDesc,
-      duracionUnidad,
-      duracionCantidad: Number(duracionCantidad),
-      sesionesTotales: Number(sesionesTotales || 0),
-      requiereTurno
-    }
-    try {
-      if (editingPlan) {
-        await apiService.putPlanes(editingPlan.ID_Plan, body)
-        toast.success('Plan actualizado correctamente.')
-      } else {
-        await apiService.postPlanes(body)
-        toast.success('Plan creado correctamente.')
-      }
-      handleClose()
-      await fetchPlanes()
-    } catch (error) {
-      console.error('Error al guardar plan:', error)
-      toast.error(error?.message || 'Error al guardar plan. Intente nuevamente.')
-    } finally {
-      setLoading(false)
-    }
-  }
+    setEditingPlan(null)
+  }, [])
 
   // Abrir popup de confirmación
   const openDeletePopup = (plan) => setToDelete(plan)
@@ -231,108 +163,12 @@ const PlanesAdmin = () => {
         )}
 
         {/* Modal de crear/editar */}
-        {showModal && (
-          <div
-            className="plan-modal-overlay"
-            role="presentation"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) handleClose()
-            }}
-          >
-            <div className="plan-modal" role="dialog" aria-modal="true" aria-labelledby="plan-modal-title">
-              <form onSubmit={handleSubmit} className="plan-form">
-                <div className="plan-modal-header">
-                  <div>
-                    <h2 id="plan-modal-title">{editingPlan ? 'Editar plan' : 'Nuevo plan'}</h2>
-                    <span>{editingPlan ? 'Actualizá los datos del plan seleccionado.' : 'Definí el nombre, precio y condiciones del plan.'}</span>
-                  </div>
-                  <button type="button" className="plan-modal-close" onClick={handleClose} aria-label="Cerrar modal">
-                    <X size={18} />
-                  </button>
-                </div>
-
-                <div className="plan-form-grid">
-                  <div className="plan-form-input-container">
-                    <label>Nombre</label>
-                    <CustomInput
-                      type="text"
-                      placeholder="Plan Mensual"
-                      value={nuevoNombre}
-                      onChange={(e) => setNuevoNombre(e.target.value)}
-                      required
-                      width="100%"
-                    />
-                  </div>
-                  <div className="plan-form-input-container">
-                    <label>Precio</label>
-                    <CustomInput
-                      type="number"
-                      placeholder="50000"
-                      value={nuevoPrecio}
-                      onChange={(e) => setNuevoPrecio(e.target.value)}
-                      required
-                      width="100%"
-                    />
-                  </div>
-                  <div className="plan-form-input-container plan-form-field-wide">
-                    <label>Descripción</label>
-                    <CustomInput
-                      placeholder="Plan estándar de los socios mensuales"
-                      value={nuevaDesc}
-                      onChange={(e) => setNuevaDesc(e.target.value)}
-                      width="100%"
-                    />
-                  </div>
-                  <div className="plan-form-input-container">
-                    <label htmlFor="duracionCantidad">Duración del ciclo</label>
-                    <div className="plan-duration-fields">
-                      <input id="duracionCantidad" type="number" min="1" max={duracionUnidad === 'WEEKS' ? '52' : '24'} value={duracionCantidad} onChange={e => setDuracionCantidad(e.target.value)} required />
-                      <div className="plan-duration-select">
-                        <select value={duracionUnidad} onChange={e => { setDuracionUnidad(e.target.value); setDuracionCantidad(1) }} aria-label="Unidad de duración">
-                          <option value="WEEKS">Semanas</option>
-                          <option value="MONTHS">Meses</option>
-                        </select>
-                        <ChevronDown size={18} aria-hidden="true" />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="plan-form-input-container">
-                    <label>Sesiones totales</label>
-                    <CustomInput
-                      type="number"
-                      min="0"
-                      placeholder="30"
-                      value={sesionesTotales}
-                      onChange={(e) => setSesionesTotales(e.target.value)}
-                      width="100%"
-                    />
-                  </div>
-                </div>
-
-                <label className="plan-toggle-row">
-                  <span className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={requiereTurno}
-                      onChange={(e) => setRequiereTurno(e.target.checked)}
-                    />
-                    <span className="toggle-slider"></span>
-                  </span>
-                  <span>Requiere turno para asistir</span>
-                </label>
-
-                <div className="plan-modal-actions">
-                  <button type="button" className="plan-secondary-button" onClick={handleClose}>
-                    Cancelar
-                  </button>
-                  <button type="submit" className="primary-button">
-                    {editingPlan ? 'Actualizar' : 'Crear'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
+        <PlanFormModal
+          isOpen={showModal}
+          plan={editingPlan}
+          onClose={handleClose}
+          onSaved={fetchPlanes}
+        />
 
         {/* Popup de confirmación */}
         {toDelete && (

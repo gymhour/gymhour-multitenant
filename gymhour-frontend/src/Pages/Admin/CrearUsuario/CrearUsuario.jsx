@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import SidebarMenu from '../../../Components/SidebarMenu/SidebarMenu';
 import CustomDropdown from '../../../Components/utils/CustomDropdown/CustomDropdown';
 import apiClient from '../../../axiosConfig';
@@ -13,7 +13,8 @@ import '../UsuarioForm.css';
 import './CrearUsuarioCuota.css';
 import SecondaryButton from '../../../Components/utils/SecondaryButton/SecondaryButton';
 import ConfirmationPopup from '../../../Components/utils/ConfirmationPopUp/ConfirmationPopUp';
-import { ArrowLeft, ChevronDown } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Plus } from 'lucide-react';
+import PlanFormModal from '../../../Components/PlanFormModal/PlanFormModal';
 
 const DAY_ORDER = {
   domingo: 0, lunes: 1, martes: 2, miercoles: 3, miércoles: 3,
@@ -77,20 +78,34 @@ const CrearUsuario = ({fromAdmin, fromTRAINER}) => {
   const [firstFeeBusy, setFirstFeeBusy] = useState(false);
   const [firstFeeForm, setFirstFeeForm] = useState({ fechaFin: '', vence: '', importe: '', pagada: false, formaPago: 'Efectivo', fechaPago: new Date().toLocaleDateString('sv-SE') });
   const [planOptions, setPlanOptions] = useState([]);
+  const [showPlanModal, setShowPlanModal] = useState(false);
   const [clases, setClases] = useState([]);
   const [turnosFijos, setTurnosFijos] = useState([]);
   const navigate = useNavigate();
 
+  const fetchPlanes = async () => {
+    try {
+      const data = await apiService.getPlanes();
+      const options = data.map(p => ({ label: p.nombre, value: p.ID_Plan, sesionesPorSemana: p.sesionesPorSemana || 0 }));
+      setPlanOptions(options);
+      return options;
+    } catch (error) {
+      console.error('Error al cargar planes:', error);
+      toast.error(error?.message || 'No se pudieron cargar los planes disponibles');
+      return null;
+    }
+  };
+
+  // Después de crear un plan desde el modal, lo dejamos seleccionado para no cortar el alta.
+  const handlePlanCreated = async (plan) => {
+    const options = await fetchPlanes();
+    const created = options?.find(p => p.value === plan?.ID_Plan);
+    if (created) setFormData(f => ({ ...f, plan: created.label }));
+  };
+
+  const closePlanModal = useCallback(() => setShowPlanModal(false), []);
+
   useEffect(() => {
-    const fetchPlanes = async () => {
-      try {
-        const data = await apiService.getPlanes();
-        setPlanOptions(data.map(p => ({ label: p.nombre, value: p.ID_Plan, sesionesPorSemana: p.sesionesPorSemana || 0 })));
-      } catch (error) {
-        console.error('Error al cargar planes:', error);
-        toast.error(error?.message || 'No se pudieron cargar los planes disponibles');
-      }
-    };
     fetchPlanes();
     const fetchClases = async () => {
       try {
@@ -383,6 +398,13 @@ const CrearUsuario = ({fromAdmin, fromTRAINER}) => {
           <div className="first-fee-actions"><button type="button" onClick={() => setAskFirstFee(false)}>Ahora no</button><button type="submit" disabled={!firstFeePreview || firstFeeBusy}>{firstFeeBusy ? 'Guardando…' : 'Crear cuota'}</button></div>
         </form>
       </div>}
+      {fromAdmin && (
+        <PlanFormModal
+          isOpen={showPlanModal}
+          onClose={closePlanModal}
+          onSaved={handlePlanCreated}
+        />
+      )}
       <div className="content-layout">
         <div className="usuario-form-page">
           <SecondaryButton
@@ -442,7 +464,15 @@ const CrearUsuario = ({fromAdmin, fromTRAINER}) => {
                 }}
                 name="plan" id="plan"
               />
-
+              {fromAdmin && (
+                <div className="usuario-plan-quick">
+                  {planOptions.length === 0 && <span className="usuario-form-help">Todavía no hay planes creados.</span>}
+                  <button type="button" className="usuario-text-button" onClick={() => setShowPlanModal(true)}>
+                    <Plus size={14} aria-hidden="true" />
+                    Crear plan
+                  </button>
+                </div>
+              )}
               </div>
               <div className="usuario-form-field">
               <label htmlFor="motivoAlta">Motivo de alta</label>
