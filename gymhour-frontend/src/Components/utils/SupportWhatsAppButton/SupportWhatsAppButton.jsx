@@ -1,9 +1,8 @@
 import './SupportWhatsAppButton.css';
 import { useLocation } from 'react-router-dom';
 import { FaWhatsapp } from 'react-icons/fa';
+import { supportWhatsAppLink } from '../../../utils/supportWhatsApp';
 
-// Número de soporte de Gymhour (código de país incluido, sin "+").
-const SUPPORT_PHONE = '5493415936396';
 const SUPPORT_MESSAGE = '¡Hola! Necesito ayuda con Gymhour.';
 
 // Pantallas tipo kiosco donde el botón no debe mostrarse.
@@ -13,7 +12,7 @@ const SupportWhatsAppButton = () => {
     const { pathname } = useLocation();
     if (HIDDEN_PATHS.some((pattern) => pattern.test(pathname))) return null;
 
-    const href = `https://wa.me/${SUPPORT_PHONE}?text=${encodeURIComponent(SUPPORT_MESSAGE)}`;
+    const href = supportWhatsAppLink(SUPPORT_MESSAGE);
 
     return (
         <a

@@ -29,6 +29,7 @@ import SecondaryButton from '../../../Components/utils/SecondaryButton/Secondary
 import { BookOpen, ChevronDown, ChevronUp, Download, SlidersHorizontal } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import AdminSetupGuide from '../../../Components/AdminSetupGuide/AdminSetupGuide';
+import AdminHomeBanner from '../../../Components/AdminHomeBanner/AdminHomeBanner';
 
 const POSITIVE = '#22c55e';
 const NEGATIVE = '#e5484d';
@@ -306,6 +307,8 @@ const AdminInicio = () => {
             </button>
           </div>
         </div>
+
+        <AdminHomeBanner />
 
         {showSetupGuide && (
           <AdminSetupGuide guide={setupGuide} />
