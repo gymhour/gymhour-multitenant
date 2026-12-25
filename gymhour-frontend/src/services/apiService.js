@@ -437,6 +437,15 @@ const getEjerciciosResultados = async () => {
     }
 }
 
+const getEjercicioResultado = async (id) => {
+    try {
+        const response = await apiClient.get(`/ejercicios-resultados/${id}`);
+        return response.data;
+    } catch (err) {
+        throw new Error(getApiErrorMessage(err, "No pudimos cargar el ejercicio. Revisá tu conexión e intentá de nuevo."));
+    }
+}
+
 const getEjerciciosResultadosUsuario = async (usuarioId) => {
     try {
         const response = await apiClient.get(isCurrentUser(usuarioId) ? '/ejercicios-resultados/me' : `/ejercicios-resultados/usuario/${usuarioId}`);
@@ -1052,6 +1061,7 @@ export default {
     changePassword,
     // Medicion resultado
     getEjerciciosResultados,
+    getEjercicioResultado,
     getEjerciciosResultadosUsuario,
     deleteEjerciciosResultados,
     putEjercicioResultado,

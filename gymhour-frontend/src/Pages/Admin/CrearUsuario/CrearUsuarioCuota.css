@@ -38,4 +38,8 @@
 .usuario-create-form .toggle-switch input{width:100%;min-height:0;padding:0;border:0}
 .usuario-create-form .usuario-turnos-fijos{margin-top:0;padding:18px;border:1px solid var(--border-color);border-radius:10px;background:var(--background-color-distinct)}
 .usuario-create-form .usuario-turno-fijo-row .custom-dropdown,.usuario-create-form .usuario-turno-fijo-row .turno-fijo-select{min-height:42px}
+.usuario-plan-quick{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.usuario-text-button{display:inline-flex;align-items:center;gap:4px;min-height:28px;margin-left:-4px;padding:2px 4px;border:0;border-radius:6px;background:transparent;color:var(--text-color-distinct);font:inherit;font-size:13px;font-weight:400;cursor:pointer;transition:color 150ms ease}
+.usuario-text-button:hover{color:var(--text-color);text-decoration:underline;text-underline-offset:3px}
+.usuario-text-button:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
 @media(max-width:700px){.usuario-create-section{padding:20px}.usuario-create-grid{grid-template-columns:1fr;gap:18px}}

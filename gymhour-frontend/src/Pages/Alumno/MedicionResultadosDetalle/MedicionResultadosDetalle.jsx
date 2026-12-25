@@ -13,7 +13,6 @@ import {
   CartesianGrid,
   ResponsiveContainer
 } from 'recharts';
-import apiClient from '../../../axiosConfig';
 import SecondaryButton from '../../../Components/utils/SecondaryButton/SecondaryButton';
 import { ReactComponent as ArrowLeftIcon } from '../../../assets/icons/arrow-left.svg';
 import apiService from '../../../services/apiService';
@@ -55,13 +54,9 @@ const MedicionResultadosDetalle = () => {
   const fetchEjercicio = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiClient.get('/ejercicios-resultados');
-      const data = res.data;
-      const found = data.find(
-        (item) => item.ID_EjercicioMedicion === parseInt(id, 10)
-      );
-      if (!found) throw new Error('No se encontró el ejercicio');
-      setEjercicio(found);
+      // Pedimos solo este ejercicio: el listado general es exclusivo de admins y entrenadores.
+      const data = await apiService.getEjercicioResultado(id);
+      setEjercicio(data);
     } catch (err) {
       toast.error(err.message || 'Error al obtener el ejercicio.');
     } finally {
@@ -98,16 +93,6 @@ const MedicionResultadosDetalle = () => {
         Cantidad: parseFloat(nuevaCantidad),
         Fecha: nuevaFecha
       });
-      const nuevo = {
-        ID_HistoricoEjercicio: Date.now(),
-        Fecha: nuevaFecha,
-        Cantidad: parseFloat(nuevaCantidad),
-        ID_EjercicioMedicion: parseInt(id, 10)
-      };
-      setEjercicio((prev) => ({
-        ...prev,
-        HistoricoEjercicios: [...prev.HistoricoEjercicios, nuevo]
-      }));
       setNuevaCantidad('');
       setNuevaFecha('');
       toast.success('Medición cargada correctamente.');
