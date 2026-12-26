@@ -11,8 +11,7 @@ import './AdminHomeBanner.css';
 
 const AUTOPLAY_MS = 8000;
 
-// Ruta de la futura página "Guía de uso". Todavía no existe: cuando se cree,
-// registrarla en App.js con este mismo path.
+// Página "Guía de uso" (Pages/Admin/GuiaDeUso), con los videos tutoriales.
 export const GUIA_DE_USO_PATH = '/admin/guia-de-uso';
 
 // Pantallas que recorre la animación del banner de la guía (datos ficticios).

@@ -31,7 +31,8 @@ import {
   ChevronLeft,
   ChevronRight,
   KeyRound,
-  CreditCard
+  CreditCard,
+  CirclePlay
 } from 'lucide-react';
 
 
@@ -200,6 +201,14 @@ const SidebarMenu = ({ isAdmin, isEntrenador }) => {
                   >
                     <li className="menu-item" title="Asistente IA">
                       <Sparkles className="icon" /> Asistente IA
+                    </li>
+                  </Link>
+                  <Link
+                    to="/admin/guia-de-uso"
+                    className={`menu-link ${location.pathname === "/admin/guia-de-uso" ? "active" : ""}`}
+                  >
+                    <li className="menu-item" title="Guía de uso">
+                      <CirclePlay className="icon" /> Guía de uso
                     </li>
                   </Link>
                   <li className="menu-section-label menu-section-label--spaced">Clases y turnos</li>
