@@ -1,0 +1,557 @@
+@import url("../../variables.css");
+
+/* Banner del inicio de admin. Superficie oscura en ambos temas, igual que el
+   diseño aprobado en Claude Design ("A · Producto en foco"). */
+.admin-banner {
+  --banner-bg: #121212;
+  --banner-border: rgba(255, 255, 255, 0.08);
+  --banner-text: #ffffff;
+  --banner-text-muted: #a3a3a3;
+  --banner-line: rgba(255, 255, 255, 0.12);
+  /* Rojo de Gymhour fijo: --primary-color cambia con el color de cada gimnasio. */
+  --banner-brand: #da4632;
+  --banner-brand-hover: #b93c2b;
+
+  position: relative;
+  height: 340px;
+  margin-top: 24px;
+  overflow: hidden;
+  border: 1px solid var(--banner-border);
+  border-radius: 28px;
+  background: var(--banner-bg);
+  color: var(--banner-text);
+  container-type: inline-size;
+  container-name: admin-banner;
+}
+
+.admin-banner__track {
+  display: flex;
+  height: 100%;
+  transition: transform 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.admin-banner-slide {
+  flex: 0 0 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+.admin-banner-slide__inner {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* ——— Texto ——— */
+.admin-banner-slide__copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  box-sizing: border-box;
+  height: 100%;
+  max-width: 540px;
+  padding: 0 0 0 56px;
+}
+
+.admin-banner-slide__title {
+  margin: 0;
+  color: var(--banner-text);
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+
+.admin-banner-slide__text {
+  max-width: 400px;
+  margin: 12px 0 0;
+  color: var(--banner-text-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.admin-banner-slide__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin-top: 24px;
+}
+
+.admin-banner-slide__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 20px;
+  border-radius: 999px;
+  background: var(--banner-brand);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 0.16s ease;
+}
+
+.admin-banner-slide__cta svg {
+  transition: transform 0.16s ease;
+}
+
+.admin-banner-slide__cta:hover {
+  background: var(--banner-brand-hover);
+  color: #fff;
+}
+
+.admin-banner-slide__cta:hover svg {
+  transform: translateX(2px);
+}
+
+.admin-banner-slide__cta:focus-visible,
+.admin-banner__dot:focus-visible,
+.admin-banner__arrow:focus-visible {
+  outline: 2px solid var(--banner-text);
+  outline-offset: 2px;
+}
+
+.admin-banner-slide__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--banner-text-muted);
+  font-size: 13px;
+}
+
+/* ——— Fondo compartido por los slides ——— */
+.admin-banner-bg__dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.admin-banner-bg__glow {
+  position: absolute;
+  top: -160px;
+  right: -120px;
+  width: 760px;
+  height: 620px;
+  background: radial-gradient(closest-side, rgba(218, 70, 50, 0.34), rgba(218, 70, 50, 0));
+  pointer-events: none;
+}
+
+.admin-banner-guide__shot {
+  position: absolute;
+  top: 58px;
+  right: -60px;
+  width: 640px;
+  transform: perspective(1600px) rotateY(-12deg) rotateX(5deg) rotateZ(1deg);
+  transform-origin: left center;
+}
+
+/* Las pantallas se apilan y se van alternando con un fundido. */
+.admin-banner-guide__screen {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--banner-line);
+  border-radius: 14px;
+  opacity: 0;
+  animation: admin-banner-guide-cycle 12s ease-in-out infinite both;
+}
+
+.admin-banner-guide__screen:first-child {
+  position: relative;
+}
+
+.admin-banner-guide__screen:not(:first-child) {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.admin-banner-guide__steps {
+  position: absolute;
+  top: 58px;
+  left: -28px;
+}
+
+.admin-banner-guide__step {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 8px 10px;
+  border: 1px solid var(--banner-line);
+  border-radius: 999px;
+  background: #1a1a1a;
+  color: var(--banner-text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  animation: admin-banner-guide-cycle 12s ease-in-out infinite both;
+}
+
+.admin-banner-guide__step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--banner-brand);
+}
+
+.admin-banner-guide__screen:nth-child(1),
+.admin-banner-guide__step:nth-child(1) { animation-delay: 0s; }
+.admin-banner-guide__screen:nth-child(2),
+.admin-banner-guide__step:nth-child(2) { animation-delay: 3s; }
+.admin-banner-guide__screen:nth-child(3),
+.admin-banner-guide__step:nth-child(3) { animation-delay: 6s; }
+.admin-banner-guide__screen:nth-child(4),
+.admin-banner-guide__step:nth-child(4) { animation-delay: 9s; }
+
+@keyframes admin-banner-guide-cycle {
+  0% { opacity: 0; }
+  4% { opacity: 1; }
+  25% { opacity: 1; }
+  29% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes admin-banner-pulse {
+  from { transform: scale(1); opacity: 0.55; }
+  to { transform: scale(2.6); opacity: 0; }
+}
+
+/* ——— Slide: molinetes (diseño "M2 · En vivo") ——— */
+.admin-banner-gates {
+  --gates-green: #4ade80;
+  --gates-red: #f87171;
+  background: #0b0f0d;
+}
+
+.admin-banner-gates__glow {
+  position: absolute;
+  top: -200px;
+  left: 48%;
+  width: 700px;
+  height: 700px;
+  background: radial-gradient(closest-side, rgba(34, 197, 94, 0.16), rgba(34, 197, 94, 0));
+  pointer-events: none;
+}
+
+.admin-banner-gates__text {
+  color: #9ca3af;
+}
+
+.admin-banner-gates__cta {
+  gap: 10px;
+  padding: 0 20px 0 16px;
+  background: #25d366;
+  color: #0b0f0d;
+  font-weight: 600;
+}
+
+.admin-banner-gates__cta:hover {
+  background: #1ebe5a;
+  color: #0b0f0d;
+}
+
+.admin-banner-gates__log {
+  position: absolute;
+  top: 0;
+  right: 40px;
+  bottom: 0;
+  width: 440px;
+}
+
+.admin-banner-gates__log-header {
+  position: absolute;
+  top: 22px;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #9ca3af;
+  font-size: 12px;
+}
+
+.admin-banner-gates__device {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #e5e7eb;
+  font-weight: 500;
+}
+
+.admin-banner-gates__live {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+}
+
+.admin-banner-gates__live::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #22c55e;
+  animation: admin-banner-pulse 2s ease-out infinite;
+}
+
+.admin-banner-gates__feed-window {
+  position: absolute;
+  top: 44px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 78%, transparent 100%);
+}
+
+.admin-banner-gates__feed {
+  display: flex;
+  flex-direction: column;
+  animation: admin-banner-feed 18s linear infinite;
+}
+
+@keyframes admin-banner-feed {
+  from { transform: translateY(0); }
+  to { transform: translateY(-50%); }
+}
+
+.admin-banner-gates__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 56px;
+  flex: 0 0 56px;
+  padding: 0 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.admin-banner-gates__time {
+  width: 42px;
+  flex: 0 0 auto;
+  color: #6b7280;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-banner-gates__avatar {
+  display: grid;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d1d5db;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.admin-banner-gates__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #f3f4f6;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-banner-gates__method {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.admin-banner-gates__status {
+  width: 96px;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: right;
+}
+
+.admin-banner-gates__status.is-allowed {
+  color: var(--gates-green);
+}
+
+.admin-banner-gates__status.is-denied {
+  color: var(--gates-red);
+}
+
+/* ——— Controles del carousel ——— */
+.admin-banner__controls {
+  position: absolute;
+  right: 20px;
+  bottom: 16px;
+  left: 56px;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+
+.admin-banner__dots,
+.admin-banner__arrows {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.admin-banner__dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.3);
+  cursor: pointer;
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.admin-banner__dot.is-active {
+  width: 18px;
+  background: var(--banner-text);
+}
+
+.admin-banner__arrow {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--banner-line);
+  border-radius: 999px;
+  background: rgba(18, 18, 18, 0.6);
+  color: var(--banner-text-muted);
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.admin-banner__arrow:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  color: var(--banner-text);
+}
+
+/* ——— Responsive (según el ancho del banner, no de la ventana) ——— */
+@container admin-banner (max-width: 1080px) {
+  .admin-banner-gates__log {
+    width: 380px;
+  }
+
+  .admin-banner-guide__shot {
+    right: -180px;
+  }
+}
+
+@container admin-banner (max-width: 960px) {
+  .admin-banner-gates__log {
+    width: 320px;
+  }
+
+  .admin-banner-gates__method {
+    display: none;
+  }
+
+  .admin-banner-guide__shot {
+    right: -280px;
+  }
+}
+
+@container admin-banner (max-width: 860px) {
+  .admin-banner-gates__log {
+    right: 24px;
+    width: 260px;
+  }
+
+  .admin-banner-gates__time,
+  .admin-banner-gates__method {
+    display: none;
+  }
+
+  .admin-banner-guide__shot {
+    top: 84px;
+    right: -200px;
+    width: 460px;
+  }
+
+  .admin-banner-slide__copy {
+    max-width: 440px;
+    padding: 0 0 0 40px;
+  }
+}
+
+@container admin-banner (max-width: 720px) {
+  .admin-banner-guide__shot,
+  .admin-banner-gates__log {
+    display: none;
+  }
+
+  .admin-banner-slide__copy {
+    max-width: none;
+    padding: 0 28px;
+  }
+}
+
+@container admin-banner (max-width: 480px) {
+  .admin-banner-slide__title {
+    font-size: 26px;
+  }
+
+  .admin-banner-slide__text {
+    font-size: 13px;
+  }
+
+  .admin-banner-slide__actions {
+    gap: 12px;
+    margin-top: 22px;
+  }
+
+  .admin-banner__controls {
+    left: 28px;
+  }
+}
+
+@media (max-width: 480px) {
+  .admin-banner {
+    height: 320px;
+    border-radius: 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-banner__track,
+  .admin-banner-slide__cta svg,
+  .admin-banner__dot {
+    transition: none;
+  }
+
+  .admin-banner-gates__live::before,
+  .admin-banner-gates__feed,
+  .admin-banner-guide__screen,
+  .admin-banner-guide__step {
+    animation: none;
+  }
+
+  .admin-banner-guide__screen:first-child,
+  .admin-banner-guide__step:first-child {
+    opacity: 1;
+  }
+}

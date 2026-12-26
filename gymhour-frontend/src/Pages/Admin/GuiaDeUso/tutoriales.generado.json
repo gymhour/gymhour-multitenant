@@ -1,0 +1,186 @@
+{
+  "primeros-pasos": {
+    "duracion": 39.6,
+    "pasos": [
+      "Entrá a Planes del gym y tocá Nuevo plan",
+      "Poné el nombre, el precio y las sesiones",
+      "Ahora sumá a tu primer socio",
+      "Cargá sus datos de acceso",
+      "Elegí el plan que acabás de crear",
+      "Gymhour te propone la primera cuota",
+      "Mandale el mail de bienvenida con un clic",
+      "En Cuotas ves quién pagó y quién te debe"
+    ]
+  },
+  "inicio": {
+    "duracion": 19.2,
+    "pasos": [
+      "Al entrar ves las finanzas del mes",
+      "Más abajo, tus altas, bajas y crecimiento",
+      "Los gráficos muestran la tendencia",
+      "Tocá una tarjeta para ver el detalle"
+    ]
+  },
+  "usuarios": {
+    "duracion": 27,
+    "pasos": [
+      "En Usuarios están tus socios y tu equipo",
+      "Usá los filtros para encontrar a alguien",
+      "¿Venís de un Excel? Tocá Importar usuarios",
+      "Descargá la plantilla y completala",
+      "Subí tu archivo y te dice cuántos socios encontró",
+      "Importar, y ya tienen su cuenta"
+    ]
+  },
+  "grupos": {
+    "duracion": 26.4,
+    "pasos": [
+      "Entrá a Grupos de socios y creá uno nuevo",
+      "Ponele un nombre que reconozcas",
+      "Buscá a tus socios y agregalos",
+      "Crear grupo, y queda listo para usar",
+      "Cuando asignes una rutina, elegís el grupo"
+    ]
+  },
+  "clases": {
+    "duracion": 24.6,
+    "pasos": [
+      "En Clases y actividades tocá Agregar",
+      "Contá de qué se trata y quién la da",
+      "Elegí los días",
+      "Definí el horario y el cupo",
+      "Crear clase, y aparece en la app de tus socios"
+    ]
+  },
+  "turnos": {
+    "duracion": 27.6,
+    "pasos": [
+      "En Turnos ves la semana completa",
+      "Cada clase muestra los lugares libres",
+      "Tocala para ver quién reservó",
+      "También podés crear un turno vos",
+      "Y tus socios reservan desde el celular"
+    ]
+  },
+  "ejercicios": {
+    "duracion": 24,
+    "pasos": [
+      "En Ejercicios está tu biblioteca",
+      "Tocá Nuevo ejercicio y ponele nombre",
+      "Sumá las instrucciones paso a paso",
+      "Indicá músculos y equipamiento",
+      "Crear ejercicio, y ya está disponible"
+    ]
+  },
+  "rutinas": {
+    "duracion": 28.2,
+    "pasos": [
+      "Entrá a Asignar rutinas y ponele nombre",
+      "Elegí para quién es",
+      "Sumá un bloque con el tipo de serie",
+      "Escribí series, ejercicio y peso",
+      "Creala y le llega al instante",
+      "Así la ve tu socio en su celular"
+    ]
+  },
+  "rutinas-generales": {
+    "duracion": 23.4,
+    "pasos": [
+      "Entrá a Rutinas generales",
+      "Tocá Crear rutina y ponele nombre",
+      "Armala por días y bloques",
+      "Creala: no hace falta asignarla",
+      "Cualquier socio la encuentra en su app"
+    ]
+  },
+  "planes": {
+    "duracion": 22.8,
+    "pasos": [
+      "En Planes del gym está todo lo que ofrecés",
+      "Creá un plan trimestral con otro precio",
+      "Elegí cuánto dura el ciclo",
+      "¿Necesita reservar turno? Vos decidís",
+      "Para cambiar un precio, tocá editar"
+    ]
+  },
+  "cuotas": {
+    "duracion": 25.8,
+    "pasos": [
+      "En Cuotas ves cada período y su estado",
+      "Filtrá las vencidas para saber a quién reclamar",
+      "Te pagaron: tocá Registrar pago",
+      "Confirmá el medio de pago y la fecha",
+      "El comprobante ya está listo para enviar"
+    ]
+  },
+  "mercado-pago": {
+    "duracion": 31.8,
+    "pasos": [
+      "Entrá a Configuración del gym",
+      "Al final está Cobros con Mercado Pago",
+      "Conectá tu cuenta: la contraseña no la vemos",
+      "Tu socio entra a Cuotas desde su celular",
+      "Toca Pagar y completa el pago en Mercado Pago",
+      "El pago se registra solo en la cuota",
+      "Y con débito automático, se cobra todos los meses"
+    ]
+  },
+  "salidas-de-dinero": {
+    "duracion": 21.6,
+    "pasos": [
+      "En Salidas de dinero anotás cada gasto",
+      "Elegí la fecha, la categoría y el monto",
+      "Guardalo y se suma al total del período",
+      "En Inicio ves tu ganancia neta"
+    ]
+  },
+  "ingreso": {
+    "duracion": 25.2,
+    "pasos": [
+      "En Ingreso de alumnos buscás por DNI o nombre",
+      "Con la cuota al día, pasa",
+      "Con la cuota vencida, te avisa",
+      "O imprimí el QR para tu recepción",
+      "El socio lo escanea y marca su ingreso"
+    ]
+  },
+  "asistencias": {
+    "duracion": 21,
+    "pasos": [
+      "En Asistencias de alumnos está cada ingreso",
+      "Ves la hora, el método y el estado",
+      "Filtrá para revisar un día o un socio",
+      "O mirá solo los ingresos rechazados"
+    ]
+  },
+  "riesgo-de-baja": {
+    "duracion": 22.2,
+    "pasos": [
+      "Riesgo de baja mira quién dejó de venir",
+      "Arriba, los de riesgo más alto",
+      "Ves cuándo vino por última vez",
+      "Escribile por WhatsApp o por mail",
+      "El mensaje ya viene escrito: mandalo"
+    ]
+  },
+  "asistente-ia": {
+    "duracion": 21.6,
+    "pasos": [
+      "Abrí el Asistente IA",
+      "Preguntale por tus socios y cuotas",
+      "También arma borradores de rutinas",
+      "Vos la revisás antes de asignarla"
+    ]
+  },
+  "configuracion": {
+    "duracion": 26.4,
+    "pasos": [
+      "Entrá a Configuración del gym",
+      "Subí tu logo y elegí tu color",
+      "Este es el enlace para tus socios",
+      "Cargá tu alias para las transferencias",
+      "Definí si cobrás recargo por atraso",
+      "Guardá y se aplica a toda la cuenta"
+    ]
+  }
+}

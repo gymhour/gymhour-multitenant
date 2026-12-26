@@ -1,0 +1,77 @@
+/* El borde general del tema claro casi no se ve: acá separa controles, así que va más marcado. */
+.guia-page { --guia-borde: rgba(255, 255, 255, 0.12); --guia-activo: color-mix(in srgb, var(--primary-color) 70%, #fff); min-width: 0; min-height: 100vh; }
+[data-theme='light'] .guia-page { --guia-borde: rgba(0, 0, 0, 0.12); --guia-activo: var(--primary-color-hover); }
+.guia-contenido { max-width: 880px; margin: 0 auto; padding: 32px 0 64px; }
+
+.guia-header { text-align: center; }
+.guia-header h1 { margin: 0; font-size: 32px; font-weight: 500; line-height: 1.15; letter-spacing: -0.8px; }
+.guia-header p { margin: 8px 0 0; color: var(--text-color-distinct); font-size: 15px; line-height: 1.5; }
+
+/* Video elegido */
+.guia-actual { margin-top: 40px; }
+.guia-player { position: relative; overflow: hidden; aspect-ratio: 16 / 9; background: #f5f3ee; border-radius: 12px; }
+[data-theme='light'] .guia-player { border: 1px solid var(--guia-borde); }
+.guia-player__video { display: block; width: 100%; height: 100%; }
+.guia-player__video:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; border-radius: 12px; }
+.guia-player__inicio { position: absolute; inset: 0; width: 100%; padding: 0; background: transparent; border: 0; border-radius: 12px; cursor: pointer; }
+.guia-player__inicio:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -4px; }
+/* Queda en el espacio libre de la portada, entre el título y la captura. */
+.guia-player__play { position: absolute; top: 58%; left: 50%; display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; color: #fff; background: var(--primary-color); border-radius: 50%; transform: translate(-50%, -50%); transition: background-color .15s ease; }
+.guia-player__play svg { margin-left: 2px; fill: currentColor; }
+.guia-player__inicio:hover .guia-player__play { background: var(--primary-color-hover); }
+.guia-player__error { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; color: var(--text-color); background: var(--background-color); border: 1px solid var(--guia-borde); border-radius: 12px; text-align: center; }
+.guia-player__error p { margin: 0; font-size: 14px; line-height: 1.5; }
+
+.guia-actual__info { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-top: 24px; }
+.guia-actual__info h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 20px; font-weight: 500; line-height: 1.3; letter-spacing: -0.3px; outline: none; }
+.guia-actual__info p { margin: 4px 0 0; color: var(--text-color-distinct); font-size: 14px; line-height: 1.5; }
+.guia-actual__acciones { display: flex; flex: none; gap: 8px; }
+
+.guia-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 8px 12px; box-sizing: border-box; color: var(--text-color); background: transparent; border: 1px solid var(--guia-borde); border-radius: 6px; font: inherit; font-size: 14px; font-weight: 400; line-height: 1.3; text-decoration: none; cursor: pointer; transition: background-color .15s ease; }
+.guia-button:hover, .guia-item:hover { background: color-mix(in srgb, var(--text-color) 5%, transparent); }
+.guia-button:focus-visible, .guia-item:focus-visible, .guia-pasos summary:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+.guia-pasos { margin-top: 16px; font-size: 14px; }
+.guia-pasos summary { display: flex; align-items: center; gap: 4px; width: fit-content; padding: 4px 0; color: var(--text-color-distinct); border-radius: 6px; list-style: none; cursor: pointer; }
+.guia-pasos summary::-webkit-details-marker { display: none; }
+.guia-pasos summary svg { transition: transform .15s ease; }
+.guia-pasos[open] summary svg { transform: rotate(90deg); }
+.guia-pasos summary:hover { color: var(--text-color); }
+.guia-pasos ol { margin: 8px 0 0; padding-left: 40px; }
+.guia-pasos li { padding: 4px 0; line-height: 1.5; }
+
+/* Índice de videos */
+.guia-indice { margin-top: 48px; }
+.guia-seccion { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 16px; padding: 24px 0; border-top: 1px solid var(--guia-borde); }
+.guia-seccion h2 { margin: 0; padding: 12px 0; font-size: 14px; font-weight: 500; line-height: 20px; }
+.guia-seccion ul { margin: 0; padding: 0; list-style: none; }
+
+.guia-item { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 12px; box-sizing: border-box; color: var(--text-color); background: transparent; border: 0; border-radius: 8px; font: inherit; font-size: 14px; line-height: 20px; text-align: left; cursor: pointer; transition: background-color .15s ease; }
+.guia-item__icono { flex: none; margin-top: 2px; color: var(--text-color-distinct); }
+.guia-item__texto { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.guia-item__nombre { display: flex; align-items: center; gap: 8px; }
+.guia-item__descripcion, .guia-item__duracion { color: var(--text-color-distinct); font-size: 13px; }
+.guia-item__duracion { flex: none; font-variant-numeric: tabular-nums; }
+.guia-item.is-active { background: color-mix(in srgb, var(--text-color) 5%, transparent); }
+.guia-item.is-active .guia-item__nombre, .guia-item.is-active .guia-item__icono { color: var(--guia-activo); }
+.guia-item.is-active .guia-item__icono { fill: currentColor; }
+
+.guia-pro { padding: 0 6px; color: var(--text-color-distinct); border: 1px solid var(--guia-borde); border-radius: 6px; font-size: 12px; font-weight: 400; line-height: 18px; letter-spacing: 0; }
+
+@media (max-width: 1100px) {
+  .guia-seccion { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .guia-seccion ul { margin: 0 -12px; }
+}
+@media (max-width: 900px) {
+  .guia-actual__info { flex-direction: column; align-items: stretch; gap: 16px; }
+}
+@media (max-width: 768px) {
+  .guia-contenido { padding-top: 8px; }
+  .guia-header h1 { font-size: 28px; }
+  .guia-actual { margin-top: 24px; }
+  .guia-actual__acciones .guia-button { flex: 1; min-height: 44px; }
+  .guia-player__play { width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guia-button, .guia-item, .guia-player__play, .guia-pasos summary svg { transition: none; }
+}

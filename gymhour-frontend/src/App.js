@@ -1,5 +1,5 @@
 import './App.css';
-import { Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ToastContainer } from 'react-toastify'; // Importa el ToastContainer
 import ProtectedRoute from './ProtectedRoute';
 import Login from './Pages/Auth/Login/Login';
@@ -50,6 +50,8 @@ import Gastos from './Pages/Admin/Gastos/Gastos';
 import UserMyAttendancesPage from './Pages/Alumno/MisAsistencias/UserMyAttendancesPage';
 import PublicCheckInPage from './Pages/Public/CheckIn/PublicCheckInPage';
 import TenantSettings from './Pages/Admin/TenantSettings/TenantSettings';
+import GuiaDeUso from './Pages/Admin/GuiaDeUso/GuiaDeUso';
+import { GUIA_DE_USO_PATH } from './Components/AdminHomeBanner/AdminHomeBanner';
 import AIAssistant from './Pages/Shared/AIAssistant/AIAssistant';
 import SupportWhatsAppButton from './Components/utils/SupportWhatsAppButton/SupportWhatsAppButton';
 import { useAuth } from './context/AuthContext';
@@ -139,6 +141,14 @@ function App() {
           element={
             <ProtectedRoute>
               <AdminInicio />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/guia-de-uso" element={<Navigate to={GUIA_DE_USO_PATH} replace />} />
+        <Route path={GUIA_DE_USO_PATH}
+          element={
+            <ProtectedRoute>
+              <GuiaDeUso />
             </ProtectedRoute>
           }
         />

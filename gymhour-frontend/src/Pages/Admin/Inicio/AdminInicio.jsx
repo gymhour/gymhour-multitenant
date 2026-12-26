@@ -26,22 +26,17 @@ import 'react-datepicker/dist/react-datepicker.css';
 import { toast } from 'react-toastify';
 import PrimaryButton from '../../../Components/utils/PrimaryButton/PrimaryButton';
 import SecondaryButton from '../../../Components/utils/SecondaryButton/SecondaryButton';
-import { BookOpen, ChevronDown, ChevronUp, Download, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, SlidersHorizontal } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
-import AdminSetupGuide from '../../../Components/AdminSetupGuide/AdminSetupGuide';
+import AdminHomeBanner from '../../../Components/AdminHomeBanner/AdminHomeBanner';
 
 const POSITIVE = '#22c55e';
 const NEGATIVE = '#e5484d';
 
 const AdminInicio = () => {
   const navigate = useNavigate();
-  const { tenant, user, refresh } = useAuth();
+  const { tenant } = useAuth();
   const [loading, setLoading] = useState(false);
-  const [setupGuide, setSetupGuide] = useState(null);
-  const [updatingGuide, setUpdatingGuide] = useState(false);
-  const [guideVisibilityOverride, setGuideVisibilityOverride] = useState(null);
-  const [showCompletedGuide, setShowCompletedGuide] = useState(false);
-  const completionRequestedRef = useRef(false);
 
   const [kpi, setKpi] = useState({
     totalActiveUsers: 0,
@@ -92,7 +87,6 @@ const AdminInicio = () => {
       setMembership(response?.membershipHistory || []);
       setBajasMotivo(response?.bajasPorMotivo || []);
       setAltasMotivo(response?.altasPorMotivo || []);
-      setSetupGuide(response?.setupGuide || null);
     } catch (error) {
       console.error('Error al obtener los KPIs:', error);
       toast.error(error?.message || 'Error al cargar KPIs');
@@ -129,35 +123,6 @@ const AdminInicio = () => {
       .then(stats => setDebitos(stats?.debitosAutomaticos || null))
       .catch(() => setDebitos(null));
   }, [onlinePayments]);
-
-  useEffect(() => {
-    if (!setupGuide?.isComplete || tenant?.settings?.setupGuideCompletedAt || completionRequestedRef.current) return;
-    completionRequestedRef.current = true;
-    apiService.completeSetupGuide()
-      .then(() => refresh())
-      .catch(error => console.error('No se pudo cerrar la guía de inicio:', error));
-  }, [setupGuide?.isComplete, tenant?.settings?.setupGuideCompletedAt, refresh]);
-
-  const toggleSetupGuide = async () => {
-    if (setupGuide?.isComplete || tenant?.settings?.setupGuideCompletedAt) {
-      setShowCompletedGuide(value => !value);
-      return;
-    }
-
-    const nextVisible = !showSetupGuide;
-    setGuideVisibilityOverride(nextVisible);
-    setUpdatingGuide(true);
-    try {
-      await apiService.setSetupGuideDismissed(!nextVisible);
-      await refresh();
-      setGuideVisibilityOverride(null);
-    } catch (error) {
-      setGuideVisibilityOverride(null);
-      toast.error(error?.message || 'No pudimos actualizar la guía.');
-    } finally {
-      setUpdatingGuide(false);
-    }
-  };
 
   const currencyFormatter = (value) => `$${Number(value || 0).toLocaleString('es-AR')}`;
 
@@ -266,10 +231,6 @@ const AdminInicio = () => {
     boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
   };
   const axisTick = { fill: "var(--text-color)", fontSize: 12 };
-  const guideComplete = Boolean(setupGuide?.isComplete || tenant?.settings?.setupGuideCompletedAt);
-  const showSetupGuide = Boolean(setupGuide) && (guideComplete
-    ? showCompletedGuide
-    : guideVisibilityOverride ?? !user?.setupGuideDismissedAt);
 
   return (
     <div className='page-layout'>
@@ -282,19 +243,6 @@ const AdminInicio = () => {
             <h2>¡Hola, {nombreUsuario}!</h2>
           </div>
           <div className="admin-inicio-topbar-actions">
-            {setupGuide && (
-              <button
-                type="button"
-                className="download-pdf-btn"
-                onClick={toggleSetupGuide}
-                disabled={updatingGuide}
-                aria-expanded={showSetupGuide}
-                aria-controls="admin-setup-guide"
-              >
-                <BookOpen size={18} />
-                {showSetupGuide ? 'Ocultar guía' : 'Ver guía'}
-              </button>
-            )}
             <button
               type="button"
               className="download-pdf-btn"
@@ -307,9 +255,7 @@ const AdminInicio = () => {
           </div>
         </div>
 
-        {showSetupGuide && (
-          <AdminSetupGuide guide={setupGuide} />
-        )}
+        <AdminHomeBanner />
 
         <>
         {/* ===================== FINANZAS ===================== */}
