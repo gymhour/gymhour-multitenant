@@ -70,6 +70,8 @@ app.use(cors({
         callback(null, allowed.has(origin));
     },
     credentials: true,
+    // Con este ID, un error registrado en gymhour-signal se encuentra en los logs HTTP de Railway.
+    exposedHeaders: ['X-Railway-Request-Id'],
 }));
 // El callback de OAuth de Mercado Pago trae el `code` y el `state` en la URL: no se escriben en los logs.
 morgan.token('url', (req: express.Request) => {

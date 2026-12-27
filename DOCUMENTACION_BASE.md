@@ -53,12 +53,15 @@ gymhour-multitenant/
 │   ├── src/routes      Rutas y middlewares
 │   ├── src/services    Billing, Rebill, ciclo de cuotas, reglas de acceso, cron
 │   └── test/           Vitest
-└── gymhour-frontend/   React 18 (Create React App)
-    └── src/platform/   Backoffice, se compila aparte
+├── gymhour-frontend/   React 18 (Create React App)
+│   ├── src/platform/   Backoffice, se compila aparte
+│   └── src/signal/     Detección de errores y botón "Detectamos un error"
+└── gymhour-signal/     Registro de errores. API y base propias (Vercel y Neon), fuera de los workspaces
 ```
 
 - **Dos builds del frontend** con el mismo código: la app de gimnasios y el backoffice. `src/index.js` decide cuál renderizar según `REACT_APP_APP_MODE=platform`.
 - **Despliegue en Railway**: la API y MySQL son servicios separados del mismo repo; el frontend corre en Vercel. Railway no tiene pre-deploy: las migraciones se aplican a mano con `prisma migrate deploy` contra la base de producción, justo antes de mergear.
+- **Registro de errores**: `gymhour-signal` corre en Vercel con su base en Neon, sin depender de Railway, para funcionar cuando la API no. Ver `gymhour-signal/README.md`.
 - **Cron**: `src/scripts/dailyCron.ts` es el entrypoint pensado para un servicio de cron de Railway. También existen los endpoints `/cron/*`.
 
 ## 3. Aislamiento entre gimnasios
@@ -406,6 +409,7 @@ App en `gymhour-frontend/src/platform/` y API en `/platform/*`. La identidad (`P
 |----------|-------------|--------------|
 | Dashboard | Totales de gimnasios, activos, suspendidos, altas de 30 días y evolución de 12 meses | |
 | CRM | Lista de gimnasios con filtros, orden, etiquetas, responsable, próximo contacto, notas y mails enviados. Ver [CRM](#crm). | |
+| Errores | Fallas de la app, mensajes de los usuarios y validaciones, con gimnasio y usuario. Ver [Errores](#errores). | |
 | Administrar cuenta | Contacto, administradores, fin de prueba, acceso pago hasta, débito automático, últimas 30 órdenes con el estado de su suscripción | |
 | Registrar período pago | Define `paidUntil`, que debe ser futuro y posterior al actual. Pasa `billingExempt` a `false`. | Motivo y MFA |
 | Cancelar suscripción | Corta el débito en Rebill. El acceso sigue hasta `paidUntil`. | Motivo y MFA |
@@ -434,6 +438,17 @@ Seguimiento de los gimnasios registrados. Pantalla en `src/platform/crm/`, API e
 - **Origen:** "Anuncio de Meta" si el registro trajo `fbc` (ver `META_EVENTS.md`).
 - **Eliminar un gimnasio** borra su ficha, sus etiquetas y su historial. Las etiquetas quedan disponibles para el resto.
 - **Sin MFA ni auditoría:** los cambios del CRM no afectan el acceso ni los cobros. En el historial del gimnasio quedan las etiquetas, el responsable y el próximo contacto, con el email de la cuenta que hizo el cambio. Las ediciones de la ficha y las notas borradas no dejan registro.
+
+### Errores
+
+Pantalla en `src/platform/errors/`, API en `signal.Controller.ts` y `signal.service.ts`. Los datos están en `gymhour-signal`; la API los lee con un token privado y les agrega gimnasio, usuario y contacto.
+
+- **Fallas:** respuestas 500, API sin respuesta, pantallas rotas y 4xx sin explicación. Son las que le muestran el botón al usuario.
+- **Con mensajes:** las que tienen comentarios de usuarios, primero las que nadie leyó. Abrir una la marca como leída.
+- **Validaciones:** pedidos que la API rechazó explicando el motivo. No son fallas: muestran dónde se traba la gente.
+- **Resueltas:** si el error vuelve a ocurrir, pasa solo a Fallas y llega un mail.
+- **Con la API caída** no se puede entrar al backoffice. Los errores se guardan igual y el mail sale desde `gymhour-signal`.
+- **Sin MFA ni auditoría:** queda el email de quien marcó cada error como resuelto.
 
 ### Cuentas
 
@@ -684,6 +699,8 @@ Ver `gymhour-backend/MERCADOPAGO.md`.
 | `PUT`, `DELETE /platform/tenants/:id/crm/tags/:labelId` | Backoffice | Agrega o quita una etiqueta |
 | `POST /platform/tenants/:id/crm/notes`, `PATCH`, `DELETE /platform/crm/notes/:id` | Backoffice | Notas |
 | `GET`, `POST /platform/crm/labels`, `PATCH`, `DELETE /platform/crm/labels/:id` | Backoffice | Etiquetas y responsables |
+| `GET /platform/errors`, `/platform/errors/summary`, `/platform/errors/:id` | Backoffice | Errores y mensajes guardados en `gymhour-signal` |
+| `PATCH /platform/errors/:id` | Backoffice | Marca como resuelto, reabre o marca los mensajes como leídos |
 | `POST /usuarios/:id/welcome-email` | Admin | Envía la bienvenida a pedido |
 | `GET /cuotas/:id/recargo` | Admin | Recargo sugerido para la fecha de pago |
 | `/pagos/*` | Admin, socio, Mercado Pago | Cobros a socios con Mercado Pago. La lista completa está en `gymhour-backend/MERCADOPAGO.md`, "Endpoints". |
@@ -744,6 +761,8 @@ Solo las relacionadas con este documento. La lista completa está en `gymhour-ba
 | `CLOUDINARY_FOLDER` | Backend, solo fuera de producción | Carpeta propia del entorno (`test`). Evita pisar o borrar archivos de producción | En desarrollo usa `dev`. En los demás, `tenants/<id>/`, la de producción |
 | `META_PIXEL_ID`, `META_CAPI_ACCESS_TOKEN` | Backend (API y cron), nunca al frontend | Eventos para Meta Ads desde el servidor | No se mandan; el registro y los pagos siguen igual |
 | `META_TEST_EVENT_CODE` | Backend, solo para probar | Los eventos aparecen en "Probar eventos" de Meta | Van sin código de prueba, como corresponde en producción |
+| `SIGNAL_URL`, `SIGNAL_ADMIN_TOKEN` | Backend, nunca al frontend | Leer los errores de `gymhour-signal` para el backoffice | La pantalla Errores avisa que falta configurarla |
+| `REACT_APP_SIGNAL_URL` | Build de la app de gimnasios | Registro de errores y botón "Detectamos un error" | Quedan apagados |
 | `REACT_APP_META_PIXEL_ID` | Build del frontend | Píxel de Meta en el registro y el onboarding | No se carga |
 
 En Rebill hay que crear un webhook HTTPS a `/billing/webhooks/rebill` con `payment.created`, `payment.updated` y `subscription.updated`. La configuración de Mercado Pago está en `gymhour-backend/MERCADOPAGO.md`, "Puesta en marcha".
@@ -807,6 +826,7 @@ npm run dev
 | `authToken.test.ts` | Sesión: `401` con un token inválido y `503` cuando falla la base, para que el frontend no cierre la sesión |
 | `mercadoPagoClient.test.ts`, `mercadoPagoAccount.test.ts`, `memberPayments.test.ts`, `automaticDebit.test.ts`, `mercadoPagoWebhook.test.ts` | Cobros a socios con Mercado Pago. Detalle en `gymhour-backend/MERCADOPAGO.md`, "Tests". |
 | `metaEvents.test.ts`, `metaEventsWiring.test.ts` | Medición para Meta Ads. Detalle en `gymhour-backend/META_EVENTS.md`, "Tests". |
+| `signal.test.ts` | Errores en el backoffice: sesión, CSRF, datos de otro gimnasio y mensajes cuando `gymhour-signal` no responde |
 | `cloudinaryFolders.test.ts` | Carpeta de Cloudinary por entorno: un entorno de prueba no pisa ni borra archivos de producción |
 
 `npm test` también ejecuta `multitenant.integration.test.ts`, que aplica migraciones sobre `TEST_DATABASE_URL`. Para correr solo lo que usa Prisma simulado, indicá los archivos: `npx vitest run test/billing.test.ts`.
@@ -941,6 +961,11 @@ Falta probarlos en sandbox y aplicar la migración.
 - `PlatformUser` no usa rutas de gimnasios, y viceversa.
 - Toda acción crítica pide MFA, motivo y queda en auditoría.
 - No rotar `PLATFORM_MFA_ENCRYPTION_KEY` sin recifrar los secretos.
+
+**Registro de errores**
+- `gymhour-signal` no depende de la API, de su base ni de Railway. El módulo `src/signal/` del frontend no usa los clientes de axios.
+- Nunca se manda el cuerpo del pedido, el token ni los parámetros de la URL.
+- Un 4xx esperable responde con `message`, `error` o `motivo`. Sin eso, al usuario le aparece "Detectamos un error".
 
 **Cuotas e ingreso**
 - Los validadores leen el snapshot de la cuota, no el plan actual. La generación de cuotas nuevas sí usa el plan actual.

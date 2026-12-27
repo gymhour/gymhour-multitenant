@@ -2,15 +2,13 @@ import './SupportWhatsAppButton.css';
 import { useLocation } from 'react-router-dom';
 import { FaWhatsapp } from 'react-icons/fa';
 import { supportWhatsAppLink } from '../../../utils/supportWhatsApp';
+import { isKioskPath } from '../../../utils/kioskPaths';
 
 const SUPPORT_MESSAGE = '¡Hola! Necesito ayuda con Gymhour.';
 
-// Pantallas tipo kiosco donde el botón no debe mostrarse.
-const HIDDEN_PATHS = [/\/ingreso\/?$/];
-
 const SupportWhatsAppButton = () => {
     const { pathname } = useLocation();
-    if (HIDDEN_PATHS.some((pattern) => pattern.test(pathname))) return null;
+    if (isKioskPath(pathname)) return null;
 
     const href = supportWhatsAppLink(SUPPORT_MESSAGE);
 

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Activity, ArrowLeft, Building2, CirclePause, ContactRound, CreditCard, LayoutDashboard, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
+import { Activity, ArrowLeft, Building2, CircleAlert, CirclePause, ContactRound, CreditCard, LayoutDashboard, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ToastContainer, toast } from 'react-toastify';
 import CrmPage from './crm/CrmPage';
+import ErrorsPage from './errors/ErrorsPage';
 import platformApi, { errorMessage } from './platformApi';
 import { PlatformProvider, usePlatformAuth } from './PlatformContext';
 import './Platform.css';
@@ -63,6 +64,7 @@ function Shell({ children }) {
       <nav>
         <NavLink to="/dashboard"><LayoutDashboard size={19}/>Dashboard</NavLink>
         <NavLink to="/tenants"><ContactRound size={19}/>CRM</NavLink>
+        <NavLink to="/errores"><CircleAlert size={19}/>Errores</NavLink>
         <NavLink to="/pagos-sin-vincular"><CreditCard size={19}/>Pagos sin vincular</NavLink>
         <NavLink to="/audit"><Activity size={19}/>Auditoría</NavLink>
       </nav>
@@ -78,6 +80,9 @@ function Page({ title, subtitle, children }) {
 
 function Dashboard() {
   const [data, setData] = useState(null);
+  const [unreadMessages, setUnreadMessages] = useState(0);
+  // Viene de otro servicio: si no responde, el resto del Dashboard se muestra igual.
+  useEffect(() => { platformApi.get('/platform/errors/summary').then(r => setUnreadMessages(r.data.unreadMessages)).catch(() => undefined); }, []);
   useEffect(() => { platformApi.get('/platform/dashboard').then(r => setData(r.data)).catch(e => toast.error(errorMessage(e))); }, []);
   if (!data) return <Page title="Dashboard" subtitle="Cargando información operativa…" />;
   const { summary } = data;
@@ -94,6 +99,7 @@ function Dashboard() {
   return <Page title="Dashboard" subtitle="Estado de los tenants y evolución de registros durante los últimos 12 meses.">
     {summary.mercadoPago?.credentialsAlert && <div className="platform-warning" role="alert"><strong>Mercado Pago rechazó las credenciales de la app.</strong> No se pueden conectar gimnasios ni renovar tokens hasta corregir MP_CLIENT_ID y MP_CLIENT_SECRET en Railway (API y cron). Las conexiones de los gimnasios no quedaron en error. <Link to="/audit">Ver en Auditoría</Link></div>}
     {summary.mercadoPago?.expiringSoon > 0 && <div className="platform-warning" role="alert"><strong>{summary.mercadoPago.expiringSoon === 1 ? '1 conexión de Mercado Pago vence' : `${summary.mercadoPago.expiringSoon} conexiones de Mercado Pago vencen`} en menos de 7 días sin haberse renovado.</strong> Revisá los errores de renovación en los logs del cron de Railway.</div>}
+    {unreadMessages > 0 && <div className="platform-warning"><strong>{unreadMessages === 1 ? 'Hay 1 mensaje sin leer de un usuario que tuvo un error.' : `Hay ${unreadMessages} mensajes sin leer de usuarios que tuvieron un error.`}</strong> <Link to="/errores?vista=mensajes">{unreadMessages === 1 ? 'Leerlo' : 'Leerlos'}</Link></div>}
     {summary.unlinkedPayments > 0 && <div className="platform-warning"><strong>{summary.unlinkedPayments === 1 ? 'Hay 1 pago con tarjeta sin vincular.' : `Hay ${summary.unlinkedPayments} pagos con tarjeta sin vincular.`}</strong> Rebill los cobró, pero el gimnasio todavía no tiene acceso. <Link to="/pagos-sin-vincular">Revisarlos</Link></div>}
     <div className="platform-cards">{cards.map(([label, value, hint, Icon]) => <article key={label}><Icon/><span>{label}</span><strong>{value}</strong><small>{hint}</small></article>)}</div>
     {summary.mercadoPago && (summary.mercadoPago.configured || summary.mercadoPago.connected > 0) && <MercadoPagoHealth health={summary.mercadoPago}/>}
@@ -349,7 +355,7 @@ function Audit() {
 }
 
 function PlatformRoutes() {
-  return <Routes><Route path="/login" element={<Login/>}/><Route path="/*" element={<Guard><Shell><Routes><Route path="/dashboard" element={<Dashboard/>}/><Route path="/tenants" element={<CrmPage/>}/><Route path="/tenants/:id" element={<TenantDetail/>}/><Route path="/pagos-sin-vincular" element={<UnlinkedPayments/>}/><Route path="/audit" element={<Audit/>}/><Route path="*" element={<Navigate to="/dashboard" replace/>}/></Routes></Shell></Guard>}/></Routes>;
+  return <Routes><Route path="/login" element={<Login/>}/><Route path="/*" element={<Guard><Shell><Routes><Route path="/dashboard" element={<Dashboard/>}/><Route path="/tenants" element={<CrmPage/>}/><Route path="/tenants/:id" element={<TenantDetail/>}/><Route path="/errores" element={<ErrorsPage/>}/><Route path="/pagos-sin-vincular" element={<UnlinkedPayments/>}/><Route path="/audit" element={<Audit/>}/><Route path="*" element={<Navigate to="/dashboard" replace/>}/></Routes></Shell></Guard>}/></Routes>;
 }
 
 export default function PlatformApp() { return <PlatformProvider><ToastContainer position="top-right" theme="light" autoClose={3000} closeButton pauseOnFocusLoss={false} pauseOnHover={false}/><PlatformRoutes/></PlatformProvider>; }

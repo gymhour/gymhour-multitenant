@@ -1,0 +1,33 @@
+/* Pantalla Errores del backoffice. Parte de los estilos del CRM (crm/Crm.css). */
+.errors .crm-toolbar{align-items:center;min-height:36px}
+.errors-hint{margin:0 0 0 8px;color:var(--pf-muted);font-size:13px}
+.errors .crm-table th{color:var(--pf-muted);font-size:12px;font-weight:400}
+.errors .crm-table [data-column=error]{width:100%;max-width:0;min-width:260px}
+.errors .crm-table [data-column=error] .crm-name>*{white-space:nowrap}
+.errors-unread{padding:2px 8px;border:1px solid #efcfc8;border-radius:6px;background:var(--pf-accent-soft);color:#963626;font-size:12px}
+.errors-panel-bar{justify-content:flex-end}
+.errors .crm-panel header h2{font-size:19px;line-height:1.3}
+.errors-meta{gap:12px}.errors-meta small:last-child{flex:none}
+.errors-reply{display:flex;gap:16px;margin-top:4px}
+.errors-occurrences{margin:0;padding:0;list-style:none}
+.errors-occurrence{border-bottom:1px solid var(--crm-line)}
+.errors-occurrences li:last-child .errors-occurrence{border-bottom:0}
+.errors-occurrence summary{display:flex;justify-content:space-between;gap:12px;padding:10px 0;font-size:13px;cursor:pointer;list-style:none}
+.errors-occurrence summary::-webkit-details-marker{display:none}
+.errors-occurrence summary span{min-width:0;overflow-wrap:anywhere}
+.errors-occurrence summary span:before{content:"";display:inline-block;width:5px;height:5px;margin:0 9px 2px 2px;border-right:1px solid var(--pf-muted);border-bottom:1px solid var(--pf-muted);transform:rotate(-45deg);transition:transform .12s ease}
+.errors-occurrence[open] summary span:before{transform:rotate(45deg)}
+.errors-occurrence summary small{flex:none}
+.errors-occurrence dl{display:grid;gap:6px;margin:0 0 10px;padding-left:16px;font-size:13px}
+.errors-occurrence dl>div{display:grid;grid-template-columns:96px minmax(0,1fr)}
+.errors-occurrence dt{color:var(--pf-muted)}.errors-occurrence dd{margin:0;overflow-wrap:anywhere}
+.errors-occurrence pre{max-height:220px;margin:0 0 10px 16px;padding:10px 12px;overflow:auto;border:1px solid var(--pf-border);border-radius:8px;background:var(--pf-soft);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.errors-occurrence .crm-text-button{margin:0 0 10px 16px}
+
+@media(max-width:650px){
+  .errors .crm-table tbody td[data-column=error]{display:block;grid-column:1/-1;width:auto}
+  .errors .crm-table tbody td[data-column=error] .crm-name>*{white-space:normal}
+  .errors .crm-table tbody td[data-column=messages]:has(.errors-unread),.errors .crm-table tbody td[data-column=last]{display:block}
+  .errors .crm-table tbody td[data-column=last]{color:var(--pf-muted);font-size:13px}
+  .errors-hint{margin:0}
+}
