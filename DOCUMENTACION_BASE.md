@@ -396,7 +396,7 @@ App en `gymhour-frontend/src/platform/` y API en `/platform/*`. La identidad (`P
 | Contraseña | Argon2id, de 16 a 128 caracteres. Bloqueo de 15 minutos tras 5 fallos. |
 | Segundo factor | TOTP obligatorio, sin reutilización del mismo código, o uno de los 10 códigos de recuperación. El secreto se guarda cifrado con `PLATFORM_MFA_ENCRYPTION_KEY`. |
 | Sesión | Cookie `httpOnly`, `SameSite=Strict`, limitada a `/platform`. Vence a los 15 minutos sin uso o a las 8 horas. |
-| Mutaciones | Token CSRF y verificación de origen contra `PLATFORM_FRONTEND_URL`. |
+| Mutaciones | Token CSRF y verificación de origen contra `PLATFORM_FRONTEND_URL`. Si otra pestaña renovó el token, la API responde `CSRF_EXPIRED` y el panel pide uno nuevo y reintenta una vez. |
 | Rate limit | 5 intentos de contraseña cada 15 minutos, 10 de MFA cada 5. |
 | Auditoría | `PlatformAuditLog`: logins, logout, período pago, cancelación de suscripción, vínculo de pagos, suspensión, reactivación y eliminación, con IP y user agent. |
 
@@ -405,14 +405,35 @@ App en `gymhour-frontend/src/platform/` y API en `/platform/*`. La identidad (`P
 | Pantalla | Qué permite | Confirmación |
 |----------|-------------|--------------|
 | Dashboard | Totales de gimnasios, activos, suspendidos, altas de 30 días y evolución de 12 meses | |
-| Tenants | Búsqueda por nombre, slug o email; filtro por estado; estado de suscripción | |
-| Detalle | Contacto, administradores, fin de prueba, acceso pago hasta, débito automático, últimas 30 órdenes con el estado de su suscripción | |
+| CRM | Lista de gimnasios con filtros, orden, etiquetas, responsable, próximo contacto, notas y mails enviados. Ver [CRM](#crm). | |
+| Administrar cuenta | Contacto, administradores, fin de prueba, acceso pago hasta, débito automático, últimas 30 órdenes con el estado de su suscripción | |
 | Registrar período pago | Define `paidUntil`, que debe ser futuro y posterior al actual. Pasa `billingExempt` a `false`. | Motivo y MFA |
 | Cancelar suscripción | Corta el débito en Rebill. El acceso sigue hasta `paidUntil`. | Motivo y MFA |
 | Pagos sin vincular | Vincula a una orden pendiente un primer pago con tarjeta que llegó sin confirmar. Ver [Pagos con tarjeta sin vincular](#pagos-con-tarjeta-sin-vincular). | Motivo y MFA |
 | Suspender o reactivar | Corta el acceso e invalida los JWT de todos los usuarios. Pausa el débito, y la reactivación lo retoma. | Motivo y MFA |
 | Eliminar | Cancela la suscripción, borra los datos en una transacción y limpia Cloudinary con un job reintentable | Slug, contraseña, MFA y motivo |
 | Auditoría | Consulta con filtros por tenant, acción y resultado | |
+
+### CRM
+
+Seguimiento de los gimnasios registrados. Pantalla en `src/platform/crm/`, API en `crm.Controller.ts` y `crm.service.ts`. Son datos del equipo de Gymhour: ninguna ruta de gimnasios los lee.
+
+| Tabla | Qué guarda |
+|-------|------------|
+| `CrmLabel` | Etiquetas (`TAG`) y responsables (`OWNER`), con nombre y color. Se crean, renombran y borran desde el selector. La migración carga "Contactado por WhatsApp", "Reunión agendada", Pedro y Valentino. |
+| `TenantCrm` | Ficha: responsable, datos de contacto, "Sobre el gimnasio" y próximo contacto con su nota |
+| `TenantCrmTag` | Etiquetas de cada gimnasio |
+| `CrmActivity` | Historial: notas (`NOTE`) y cambios que se registran solos (etiquetas, responsable, próximo contacto) |
+
+- **Datos de contacto:** el registro solo pide email y contraseña, así que el equipo puede completar nombre, teléfono y ubicación. Lo que carga el equipo tiene prioridad y no modifica la configuración del gimnasio. Un campo vacío vuelve a mostrar el dato del gimnasio.
+- **Sin configurar:** hasta que el gimnasio elige un nombre, la fila muestra el email del admin en lugar de "Mi gimnasio".
+- **Días:** los de prueba y los del próximo contacto son de calendario, en hora de Argentina, igual que en los mails.
+- **Filtros:** varios valores de un mismo filtro se suman (alcanza con uno); entre filtros distintos se cumplen todos. "No tiene la etiqueta" y "Mail sin enviar" filtran por lo que falta. Todo queda en la URL, así que una búsqueda se puede guardar o compartir.
+- **Orden:** los vacíos van siempre al final. Se filtra y se ordena en memoria porque casi todo es calculado.
+- **Mails:** muestra los siete pasos de la [secuencia de la prueba](#mails-de-la-prueba-gratuita): enviado, programado con su fecha o no enviado. "Enviado" es que el servidor de correo lo aceptó: no se mide si llegó ni si se abrió. Los mails de cobro no se registran.
+- **Origen:** "Anuncio de Meta" si el registro trajo `fbc` (ver `META_EVENTS.md`).
+- **Eliminar un gimnasio** borra su ficha, sus etiquetas y su historial. Las etiquetas quedan disponibles para el resto.
+- **Sin MFA ni auditoría:** los cambios del CRM no afectan el acceso ni los cobros. En el historial del gimnasio quedan las etiquetas, el responsable y el próximo contacto, con el email de la cuenta que hizo el cambio. Las ediciones de la ficha y las notas borradas no dejan registro.
 
 ### Cuentas
 
@@ -426,7 +447,7 @@ npm run platform-admin -- reset-mfa --email correo@dominio.com
 
 ### Qué no se puede hacer desde el backoffice
 
-Extender una prueba, marcar un gimnasio como exento, elegir el plan de un período manual, ver o gestionar cambios de plan, filtrar por estado de suscripción o ver métricas de ingresos.
+Extender una prueba, marcar un gimnasio como exento, elegir el plan de un período manual, ver o gestionar cambios de plan o ver métricas de ingresos.
 
 ## 9. Cuotas de los socios
 
@@ -658,6 +679,11 @@ Ver `gymhour-backend/MERCADOPAGO.md`.
 | `GET /platform/billing/unlinked-payments` | Backoffice | Pagos con tarjeta sin vincular, con sugerencias |
 | `POST /platform/billing/unlinked-payments/:id/link` | Backoffice | Vincula el pago a una orden, con motivo y MFA |
 | `GET /platform/tenants/:id/billing-orders` | Backoffice | Últimas 30 órdenes |
+| `GET /platform/tenants` | Backoffice | Lista del CRM: vistas, filtros, orden y página |
+| `GET`, `PATCH /platform/tenants/:id/crm` | Backoffice | Ficha del gimnasio en el CRM |
+| `PUT`, `DELETE /platform/tenants/:id/crm/tags/:labelId` | Backoffice | Agrega o quita una etiqueta |
+| `POST /platform/tenants/:id/crm/notes`, `PATCH`, `DELETE /platform/crm/notes/:id` | Backoffice | Notas |
+| `GET`, `POST /platform/crm/labels`, `PATCH`, `DELETE /platform/crm/labels/:id` | Backoffice | Etiquetas y responsables |
 | `POST /usuarios/:id/welcome-email` | Admin | Envía la bienvenida a pedido |
 | `GET /cuotas/:id/recargo` | Admin | Recargo sugerido para la fecha de pago |
 | `/pagos/*` | Admin, socio, Mercado Pago | Cobros a socios con Mercado Pago. La lista completa está en `gymhour-backend/MERCADOPAGO.md`, "Endpoints". |

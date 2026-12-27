@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import { crmMethods } from '../controllers/crm.Controller.js';
 import { platformMethods } from '../controllers/platform.Controller.js';
 import { authenticatePlatformSession, requirePlatformCsrf } from '../services/platformSecurity.service.js';
 
@@ -35,8 +36,19 @@ platformRouter.use(safe(authenticatePlatformSession));
 platformRouter.get('/auth/me', safe(platformMethods.me));
 platformRouter.post('/auth/logout', requirePlatformCsrf, safe(platformMethods.logout));
 platformRouter.get('/dashboard', safe(platformMethods.dashboard));
-platformRouter.get('/tenants', safe(platformMethods.listTenants));
+platformRouter.get('/tenants', crmMethods.list);
 platformRouter.get('/tenants/:id', safe(platformMethods.tenantDetail));
+platformRouter.get('/tenants/:id/crm', crmMethods.detail);
+platformRouter.patch('/tenants/:id/crm', requirePlatformCsrf, crmMethods.update);
+platformRouter.put('/tenants/:id/crm/tags/:labelId', requirePlatformCsrf, crmMethods.addTag);
+platformRouter.delete('/tenants/:id/crm/tags/:labelId', requirePlatformCsrf, crmMethods.removeTag);
+platformRouter.post('/tenants/:id/crm/notes', requirePlatformCsrf, crmMethods.addNote);
+platformRouter.patch('/crm/notes/:id', requirePlatformCsrf, crmMethods.updateNote);
+platformRouter.delete('/crm/notes/:id', requirePlatformCsrf, crmMethods.deleteNote);
+platformRouter.get('/crm/labels', crmMethods.labels);
+platformRouter.post('/crm/labels', requirePlatformCsrf, crmMethods.createLabel);
+platformRouter.patch('/crm/labels/:id', requirePlatformCsrf, crmMethods.updateLabel);
+platformRouter.delete('/crm/labels/:id', requirePlatformCsrf, crmMethods.deleteLabel);
 platformRouter.get('/tenants/:id/trial-logins', safe(platformMethods.trialLogins));
 platformRouter.patch('/tenants/:id/billing', requirePlatformCsrf, safe(platformMethods.updateTenantBilling));
 platformRouter.get('/tenants/:id/billing-orders', safe(platformMethods.listTenantBillingOrders));

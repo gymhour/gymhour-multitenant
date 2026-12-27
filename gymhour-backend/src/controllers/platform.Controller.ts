@@ -128,38 +128,6 @@ const pagination = (req: Request) => {
   return { page, pageSize, skip: (page - 1) * pageSize };
 };
 
-export async function listTenants(req: Request, res: Response): Promise<void> {
-  const { page, pageSize, skip } = pagination(req);
-  const search = String(req.query.search ?? '').trim().slice(0, 100);
-  const status = req.query.status === 'ACTIVE' || req.query.status === 'SUSPENDED' ? req.query.status : undefined;
-  const sort = ['name', 'createdAt', 'lastActivityAt'].includes(String(req.query.sort)) ? String(req.query.sort) : 'createdAt';
-  const direction = req.query.direction === 'asc' || req.query.direction === 'desc'
-    ? req.query.direction : sort === 'name' ? 'asc' : 'desc';
-  const where: any = {
-    ...(status ? { status } : {}),
-    ...(search ? { OR: [
-      { name: { contains: search } }, { slug: { contains: search } },
-      { settings: { is: { contactEmail: { contains: search } } } },
-      { users: { some: { role: 'ADMIN', email: { contains: search } } } },
-    ] } : {}),
-  };
-  const [total, tenants] = await Promise.all([
-    systemPrisma.tenant.count({ where }),
-    systemPrisma.tenant.findMany({
-      where, skip, take: pageSize, orderBy: { [sort]: direction },
-      include: {
-        settings: { select: { contactEmail: true, contactPhone: true, location: true, onboardingCompleted: true } },
-        users: { where: { role: 'ADMIN' }, select: { ID_Usuario: true, nombre: true, apellido: true, email: true, estado: true } },
-      },
-    }),
-  ]);
-  res.setHeader('Cache-Control', 'no-store');
-  res.json({
-    items: tenants.map(tenant => ({ ...tenant, billing: getBillingAccess(tenant) })),
-    pagination: { page, pageSize, total, pages: Math.ceil(total / pageSize) },
-  });
-}
-
 export async function tenantDetail(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) { res.status(400).json({ message: 'Tenant inválido.' }); return; }
@@ -499,7 +467,7 @@ export async function linkUnlinkedPayment(req: Request, res: Response): Promise<
 }
 
 export const platformMethods = {
-  login, verifyMfa, me, logout, dashboard, listTenants, tenantDetail, trialLogins, updateTenantBilling,
+  login, verifyMfa, me, logout, dashboard, tenantDetail, trialLogins, updateTenantBilling,
   listTenantBillingOrders, cancelTenantSubscription, changeTenantStatus, purgeTenant, auditList,
   listUnlinkedPayments, linkUnlinkedPayment,
 };

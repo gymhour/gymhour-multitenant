@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Activity, Building2, CirclePause, CreditCard, LayoutDashboard, LogOut, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Activity, ArrowLeft, Building2, CirclePause, ContactRound, CreditCard, LayoutDashboard, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ToastContainer, toast } from 'react-toastify';
-import platformApi from './platformApi';
+import CrmPage from './crm/CrmPage';
+import platformApi, { errorMessage } from './platformApi';
 import { PlatformProvider, usePlatformAuth } from './PlatformContext';
 import './Platform.css';
 
-const errorMessage = error => error.response?.data?.message || 'No pudimos completar la operación.';
 const number = value => new Intl.NumberFormat('es-AR').format(value || 0);
 const date = value => value ? new Intl.DateTimeFormat('es-AR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Sin actividad';
 const billingDate = value => value ? date(value) : '—';
@@ -62,7 +62,7 @@ function Shell({ children }) {
       <div className="platform-brand"><ShieldCheck /><span>Gymhour<br/><small>Platform</small></span></div>
       <nav>
         <NavLink to="/dashboard"><LayoutDashboard size={19}/>Dashboard</NavLink>
-        <NavLink to="/tenants"><Building2 size={19}/>Tenants</NavLink>
+        <NavLink to="/tenants"><ContactRound size={19}/>CRM</NavLink>
         <NavLink to="/pagos-sin-vincular"><CreditCard size={19}/>Pagos sin vincular</NavLink>
         <NavLink to="/audit"><Activity size={19}/>Auditoría</NavLink>
       </nav>
@@ -129,22 +129,6 @@ function StatusPill({ status }) { return <span className={`platform-status ${sta
 const MP_STATUS_LABELS = { CONNECTED: 'Conectado', ERROR: 'Hay que reconectar', DISCONNECTED: 'Desconectado' };
 const BILLING_LABELS = { TRIAL: 'Prueba', PAID: 'Pago', EXPIRED: 'Vencido', EXEMPT: 'Acceso conservado' };
 function BillingPill({ billing }) { return <span className={`platform-status billing-${(billing?.state || 'expired').toLowerCase()}`}>{BILLING_LABELS[billing?.state] || 'Sin estado'}</span>; }
-
-function Tenants() {
-  const [params, setParams] = useSearchParams();
-  const [data, setData] = useState(null);
-  const search = params.get('search') || ''; const status = params.get('status') || ''; const sort = params.get('sort') || 'createdAt';
-  useEffect(() => {
-    const timer = setTimeout(() => platformApi.get('/platform/tenants', { params: Object.fromEntries(params) }).then(r => setData(r.data)).catch(e => toast.error(errorMessage(e))), 250);
-    return () => clearTimeout(timer);
-  }, [params]);
-  const update = (key, value) => { const next = new URLSearchParams(params); value ? next.set(key, value) : next.delete(key); next.set('page', '1'); setParams(next); };
-  return <Page title="Tenants" subtitle="Información operativa y administración del ciclo de vida.">
-    <div className="platform-toolbar"><label className="platform-search"><Search size={18}/><input placeholder="Nombre, slug o email" value={search} onChange={e => update('search', e.target.value)} /></label><select value={status} onChange={e => update('status', e.target.value)}><option value="">Todos los estados</option><option value="ACTIVE">Activos</option><option value="SUSPENDED">Suspendidos</option></select><select value={sort} onChange={e => update('sort', e.target.value)}><option value="createdAt">Más recientes</option><option value="name">Nombre</option><option value="lastActivityAt">Última actividad</option></select></div>
-    <div className="platform-table-wrap"><table><thead><tr><th>Gimnasio</th><th>Estado</th><th>Suscripción</th><th>Administradores</th><th>Actividad</th><th></th></tr></thead><tbody>{data?.items?.map(item => <tr key={item.id}><td><strong>{item.name}</strong><small>{item.slug}</small></td><td><StatusPill status={item.status}/></td><td><BillingPill billing={item.billing}/></td><td>{item.users.map(admin => <small key={admin.ID_Usuario}>{admin.email}</small>)}</td><td><small>{date(item.lastActivityAt)}</small></td><td><Link className="platform-row-link" to={`/tenants/${item.id}`}>Ver detalle</Link></td></tr>)}</tbody></table></div>
-    {data && <div className="platform-pagination"><button disabled={data.pagination.page <= 1} onClick={() => update('page', data.pagination.page - 1)}>Anterior</button><span>Página {data.pagination.page} de {Math.max(1, data.pagination.pages)}</span><button disabled={data.pagination.page >= data.pagination.pages} onClick={() => update('page', data.pagination.page + 1)}>Siguiente</button></div>}
-  </Page>;
-}
 
 function ConfirmDialog({ tenant, action, onClose, onDone }) {
   const destructive = action === 'delete';
@@ -269,7 +253,7 @@ function TrialLogins({ tenantId }) {
 }
 
 function TenantDetail() {
-  const { id } = useParams(); const navigate = useNavigate();
+  const { id } = useParams(); const navigate = useNavigate(); const { state } = useLocation();
   const [tenant, setTenant] = useState(null); const [dialog, setDialog] = useState(null);
   const load = useCallback(() => {
     platformApi.get(`/platform/tenants/${id}`).then(r => setTenant(r.data)).catch(e => toast.error(errorMessage(e)));
@@ -277,7 +261,7 @@ function TenantDetail() {
   useEffect(() => { load(); }, [load]);
   if (!tenant) return <Page title="Tenant" subtitle="Cargando detalle…"/>;
   const done = deleted => { setDialog(null); if (deleted) navigate('/tenants'); else load(); };
-  return <Page title={tenant.name} subtitle={tenant.slug}>
+  return <><Link className="platform-back" to={`/tenants${state?.crmSearch || `?gimnasio=${tenant.id}`}`}><ArrowLeft size={15}/>Volver al CRM</Link><Page title={tenant.name} subtitle={tenant.slug}>
     <div className="platform-detail-head"><StatusPill status={tenant.status}/><BillingPill billing={tenant.billing}/><span>Creado {date(tenant.createdAt)}</span><span>Última actividad {date(tenant.lastActivityAt)}</span></div>
     {tenant.status === 'SUSPENDED' && <div className="platform-warning"><strong>Suspendido:</strong> {tenant.suspensionReason} · {date(tenant.suspendedAt)}</div>}
     <div className="platform-grid"><section className="platform-panel"><h2>Contacto y configuración</h2><dl><dt>Email</dt><dd>{tenant.settings?.contactEmail || '—'}</dd><dt>Teléfono</dt><dd>{tenant.settings?.contactPhone || '—'}</dd><dt>Ubicación</dt><dd>{tenant.settings?.location || '—'}</dd><dt>Onboarding</dt><dd>{tenant.settings?.onboardingCompleted ? 'Completo' : 'Pendiente'}</dd></dl></section><section className="platform-panel"><h2>Administradores del gimnasio</h2>{tenant.users.map(admin => <div className="platform-event" key={admin.ID_Usuario}><strong>{[admin.nombre, admin.apellido].filter(Boolean).join(' ') || 'Sin nombre'}</strong><span>{admin.email}</span><small>{admin.estado ? 'Activo' : 'Inactivo'}</small></div>)}</section></div>
@@ -288,7 +272,7 @@ function TenantDetail() {
     {dialog === 'billing' && <BillingDialog tenant={tenant} onClose={() => setDialog(null)} onDone={() => done(false)} />}
     {dialog === 'cancel-subscription' && <CancelSubscriptionDialog tenant={tenant} onClose={() => setDialog(null)} onDone={() => done(false)} />}
     {dialog && !['billing', 'cancel-subscription'].includes(dialog) && <ConfirmDialog tenant={tenant} action={dialog} onClose={() => setDialog(null)} onDone={done}/>}
-  </Page>;
+  </Page></>;
 }
 
 function LinkPaymentDialog({ payment, onClose, onDone }) {
@@ -365,7 +349,7 @@ function Audit() {
 }
 
 function PlatformRoutes() {
-  return <Routes><Route path="/login" element={<Login/>}/><Route path="/*" element={<Guard><Shell><Routes><Route path="/dashboard" element={<Dashboard/>}/><Route path="/tenants" element={<Tenants/>}/><Route path="/tenants/:id" element={<TenantDetail/>}/><Route path="/pagos-sin-vincular" element={<UnlinkedPayments/>}/><Route path="/audit" element={<Audit/>}/><Route path="*" element={<Navigate to="/dashboard" replace/>}/></Routes></Shell></Guard>}/></Routes>;
+  return <Routes><Route path="/login" element={<Login/>}/><Route path="/*" element={<Guard><Shell><Routes><Route path="/dashboard" element={<Dashboard/>}/><Route path="/tenants" element={<CrmPage/>}/><Route path="/tenants/:id" element={<TenantDetail/>}/><Route path="/pagos-sin-vincular" element={<UnlinkedPayments/>}/><Route path="/audit" element={<Audit/>}/><Route path="*" element={<Navigate to="/dashboard" replace/>}/></Routes></Shell></Guard>}/></Routes>;
 }
 
 export default function PlatformApp() { return <PlatformProvider><ToastContainer position="top-right" theme="light" autoClose={3000} closeButton pauseOnFocusLoss={false} pauseOnHover={false}/><PlatformRoutes/></PlatformProvider>; }
