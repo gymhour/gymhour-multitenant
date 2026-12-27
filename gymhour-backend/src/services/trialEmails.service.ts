@@ -85,6 +85,58 @@ export function dueTrialStep(tenant: TrialTenant, sent: SentStep[], now = new Da
   return due.step;
 }
 
+// --- Estado de la secuencia, para el CRM del backoffice ---
+
+// Hora de la corrida diaria (ver dailyCron.ts): 07:00 de Argentina.
+const CRON_HOUR_UTC = 10;
+
+export type TrialEmailTimelineItem = {
+  step: TrialEmailStep;
+  state: 'SENT' | 'SCHEDULED' | 'NOT_SENT';
+  // Cuándo salió o, si está programado, cuándo saldría.
+  at: Date | null;
+};
+export type TrialEmailStopReason = 'SUSPENDED' | 'EXEMPT' | 'PAID' | 'NO_TRIAL' | 'UNSUBSCRIBED';
+
+/**
+ * Los siete pasos con lo que ya salió y lo que falta. Las fechas futuras se calculan simulando las próximas
+ * corridas del cron con dueTrialStep, así siguen las mismas reglas que el envío real.
+ */
+export function trialEmailTimeline(
+  tenant: TrialTenant, sent: SentStep[], unsubscribed: boolean, now = new Date(),
+): { items: TrialEmailTimelineItem[]; stopReason: TrialEmailStopReason | null } {
+  const stopReason: TrialEmailStopReason | null = tenant.status !== 'ACTIVE' ? 'SUSPENDED'
+    : tenant.billingExempt ? 'EXEMPT'
+      : tenant.paidUntil ? 'PAID'
+        : !hadTrial(tenant) ? 'NO_TRIAL'
+          : unsubscribed ? 'UNSUBSCRIBED' : null;
+
+  const scheduled = new Map<string, Date>();
+  if (!stopReason) {
+    const history = [...sent];
+    let run = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), CRON_HOUR_UTC);
+    if (run <= now.getTime()) run += DAY_MS;
+    for (let day = 0; day <= LAST_SEQUENCE_DAY + 1; day += 1, run += DAY_MS) {
+      const runAt = new Date(run);
+      const step = dueTrialStep(tenant, history, runAt);
+      if (!step) continue;
+      history.push({ step, sentAt: runAt });
+      scheduled.set(step, runAt);
+    }
+  }
+
+  const sentAt = new Map(sent.map(item => [item.step, item.sentAt]));
+  return {
+    stopReason,
+    items: TRIAL_EMAIL_STEPS.map(step => {
+      const deliveredAt = sentAt.get(step);
+      if (deliveredAt) return { step, state: 'SENT', at: deliveredAt };
+      const nextAt = scheduled.get(step);
+      return nextAt ? { step, state: 'SCHEDULED', at: nextAt } : { step, state: 'NOT_SENT', at: null };
+    }),
+  };
+}
+
 // --- Baja de los mails ---
 
 const unsubscribeSecret = (): string => {

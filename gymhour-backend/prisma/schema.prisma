@@ -100,6 +100,9 @@ model Tenant {
   automaticDebits         DebitoAutomatico[]
   metaEvents              MetaEvent[]
   metaAttribution         MetaAttribution?
+  crm                     TenantCrm?
+  crmTags                 TenantCrmTag[]
+  crmActivities           CrmActivity[]
 
   @@index([status, createdAt])
 }
@@ -498,6 +501,69 @@ model TrialEmail {
 
   @@unique([tenantId, step])
   @@index([tenantId, sentAt])
+}
+
+// --- CRM del backoffice: seguimiento comercial de los gimnasios ---
+// Son datos del equipo de Gymhour. Los gimnasios nunca los ven y ninguna ruta de gimnasios los lee.
+
+// Etiquetas y responsables, creados libremente desde el backoffice. kind: TAG (muchas por gimnasio) u OWNER (una).
+model CrmLabel {
+  id        Int            @id @default(autoincrement())
+  kind      String         @db.VarChar(10)
+  name      String         @db.VarChar(40)
+  color     String         @default("gray") @db.VarChar(20)
+  createdAt DateTime       @default(now())
+  tenants   TenantCrmTag[]
+  owned     TenantCrm[]
+
+  @@unique([kind, name])
+}
+
+// Ficha del gimnasio. Los datos de contacto cargados acá tienen prioridad sobre los que cargó el gimnasio.
+model TenantCrm {
+  tenantId     Int       @id
+  ownerId      Int?
+  gymName      String?   @db.VarChar(120)
+  contactName  String?   @db.VarChar(120)
+  contactPhone String?   @db.VarChar(40)
+  contactEmail String?   @db.VarChar(191)
+  location     String?   @db.VarChar(191)
+  summary      String?   @db.Text
+  followUpOn   DateTime? @db.Date
+  followUpNote String?   @db.VarChar(200)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  owner        CrmLabel? @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+
+  @@index([ownerId])
+}
+
+model TenantCrmTag {
+  tenantId  Int
+  labelId   Int
+  createdAt DateTime @default(now())
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  label     CrmLabel @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, labelId])
+  @@index([labelId])
+}
+
+// Historial del gimnasio. kind: NOTE (la escribe el equipo) o un cambio que se registra solo:
+// TAG_ADDED, TAG_REMOVED, OWNER o FOLLOW_UP. El texto es una copia: no cambia si se renombra la etiqueta.
+model CrmActivity {
+  id          Int       @id @default(autoincrement())
+  tenantId    Int
+  kind        String    @db.VarChar(20)
+  body        String    @db.Text
+  authorEmail String?   @db.VarChar(191)
+  createdAt   DateTime  @default(now())
+  editedAt    DateTime?
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([kind, tenantId])
 }
 
 // --- Medición para Meta Ads (ver META_EVENTS.md) ---

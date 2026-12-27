@@ -176,7 +176,7 @@ export function requirePlatformCsrf(req: Request, res: Response, next: NextFunct
   const token = String(req.headers['x-csrf-token'] ?? '');
   const expected = req.platformSession?.csrfHash ?? '';
   if (!token || !expected || !crypto.timingSafeEqual(Buffer.from(sha256(token)), Buffer.from(expected))) {
-    res.status(403).json({ message: 'La validación de seguridad venció. Actualizá la página.' });
+    res.status(403).json({ code: 'CSRF_EXPIRED', message: 'La validación de seguridad venció. Actualizá la página.' });
     return;
   }
   next();

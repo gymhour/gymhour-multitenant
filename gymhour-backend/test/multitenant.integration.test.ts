@@ -5,6 +5,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import app from '../src/app.js';
 import { systemPrisma } from '../src/models/Prisma.js';
+import { addCrmTag, updateCrmTenant } from '../src/services/crm.service.js';
 import { purgeTenantDatabase } from '../src/services/tenantDeletion.service.js';
 
 const hasTestDatabase = Boolean(process.env.TEST_DATABASE_URL);
@@ -302,6 +303,10 @@ describe.runIf(hasTestDatabase)('API multi-tenant (MySQL aislada)', () => {
       email: 'platform-admin@gymhour.test', password: 'test-only-hash', active: true,
     } });
     await systemPrisma.plan.create({ data: { tenantId: target.id, nombre: 'Plan a purgar', precio: 1 } });
+    // La ficha del CRM se va con el gimnasio; la etiqueta, que es de todos, queda.
+    const label = await systemPrisma.crmLabel.create({ data: { kind: 'TAG', name: 'Vitest purga' } });
+    await addCrmTag(target.id, label.id, actor.email);
+    await updateCrmTenant(target.id, { contactName: 'Contacto a purgar' }, actor.email);
     const jobId = await purgeTenantDatabase({
       tenant: { id: target.id, slug: target.slug, name: target.name },
       actor: { id: actor.id, email: actor.email }, assets: [], reason: 'Prueba de purga segura',
@@ -310,6 +315,10 @@ describe.runIf(hasTestDatabase)('API multi-tenant (MySQL aislada)', () => {
     expect(await systemPrisma.tenant.findUnique({ where: { id: target.id } })).toBeNull();
     expect(await systemPrisma.user.count({ where: { tenantId: target.id } })).toBe(0);
     expect(await systemPrisma.plan.count({ where: { tenantId: target.id } })).toBe(0);
+    expect(await systemPrisma.tenantCrm.count({ where: { tenantId: target.id } })).toBe(0);
+    expect(await systemPrisma.tenantCrmTag.count({ where: { tenantId: target.id } })).toBe(0);
+    expect(await systemPrisma.crmActivity.count({ where: { tenantId: target.id } })).toBe(0);
+    expect((await systemPrisma.crmLabel.delete({ where: { id: label.id } })).name).toBe('Vitest purga');
     expect(await systemPrisma.tenant.findUnique({ where: { id: untouched.id } })).not.toBeNull();
     expect(await systemPrisma.tenantDeletionJob.findUnique({ where: { id: jobId } })).toMatchObject({ status: 'COMPLETED' });
     expect(await systemPrisma.platformAuditLog.findFirst({ where: { targetTenantId: target.id, action: 'TENANT_DELETE' } })).not.toBeNull();
