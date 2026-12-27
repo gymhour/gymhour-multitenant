@@ -1,0 +1,36 @@
+.app-crash {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-height: 100vh;
+  padding: 24px;
+  background: var(--background-color, #fff);
+  color: var(--text-color, #202124);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-align: center;
+}
+
+.app-crash h1 { margin: 0; font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
+.app-crash p { max-width: 420px; margin: 0; color: var(--text-color-distinct, #5f6672); font-size: 15px; line-height: 1.5; }
+.app-crash div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+
+.app-crash button,
+.app-crash a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--primary-color, #da4632);
+  border-radius: 6px;
+  background: var(--primary-color, #da4632);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.app-crash a { border-color: var(--medium-grey, #8d8d8d); background: transparent; color: inherit; }
+.app-crash :is(button, a):focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

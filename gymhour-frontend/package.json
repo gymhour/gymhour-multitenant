@@ -34,7 +34,7 @@
   },
   "scripts": {
     "start": "react-scripts start",
-    "build": "CI=false react-scripts build",
+    "build": "REACT_APP_RELEASE=${VERCEL_GIT_COMMIT_SHA:-} CI=false react-scripts build",
     "build:platform": "REACT_APP_APP_MODE=platform CI=false react-scripts build",
     "serve": "serve -s build -l ${PORT:-3000}",
     "test": "react-scripts test",

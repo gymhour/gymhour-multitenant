@@ -1,0 +1,142 @@
+/* Los colores no salen del gimnasio: el aviso tiene que distinguirse con cualquier marca. */
+#gymhour-signal {
+  --signal-color: #c2410c;
+  --signal-color-hover: #9a3412;
+  --signal-surface: #ffffff;
+  --signal-text: #202124;
+  --signal-muted: #5f6672;
+  --signal-border: #d9dce1;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+[data-theme='dark'] #gymhour-signal {
+  --signal-surface: #1b1b1b;
+  --signal-text: #fafafa;
+  --signal-muted: #b1b1b1;
+  --signal-border: #454545;
+}
+
+/* Arriba del botón de WhatsApp (SupportWhatsAppButton.css) y de los modales, que llegan a 9999. */
+.signal-button,
+.signal-panel {
+  position: fixed;
+  right: 24px;
+  bottom: 96px;
+  z-index: 10000;
+  box-sizing: border-box;
+  max-width: calc(100vw - 32px);
+}
+
+.signal-button {
+  display: flex;
+  border-radius: 8px;
+  background: var(--signal-color);
+  color: #fff;
+  overflow: hidden;
+  animation: signal-in 160ms ease-out;
+}
+
+.signal-button button {
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.signal-button button:hover { background: var(--signal-color-hover); }
+
+.signal-button-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 12px 8px 16px;
+  text-align: left;
+}
+
+.signal-button-main > span { display: grid; gap: 2px; }
+.signal-button-title { font-size: 14px; font-weight: 500; line-height: 1.25; }
+.signal-button-hint { font-size: 13px; line-height: 1.25; }
+
+.signal-button-close {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  flex-shrink: 0;
+}
+
+.signal-panel {
+  width: 360px;
+  max-height: calc(100vh - 120px);
+  padding: 20px;
+  overflow-y: auto;
+  border: 1px solid var(--signal-border);
+  border-radius: 12px;
+  background: var(--signal-surface);
+  color: var(--signal-text);
+  font-size: 14px;
+  line-height: 1.5;
+  outline: 0;
+  animation: signal-in 160ms ease-out;
+}
+
+.signal-panel h2 { margin: 0 0 4px; color: var(--signal-text); font-size: 16px; font-weight: 500; line-height: 1.35; letter-spacing: -.01em; }
+.signal-panel p { margin: 0; color: var(--signal-muted); }
+.signal-panel form { display: grid; margin: 16px 0 0; }
+.signal-panel label { margin: 0 0 4px; color: var(--signal-text); font-size: 13px; font-weight: 400; }
+
+.signal-panel textarea,
+.signal-panel input {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--signal-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--signal-text);
+  font: inherit;
+  /* Con menos de 16px, el iPhone hace zoom al enfocar el campo. */
+  font-size: 16px;
+}
+
+.signal-panel textarea { min-height: 96px; resize: vertical; }
+
+.signal-panel .signal-error { margin: 0 0 16px; color: var(--signal-text); }
+.signal-panel .signal-error a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+
+.signal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.signal-panel > .signal-actions { margin-top: 16px; }
+
+.signal-actions button {
+  min-height: 44px;
+  margin: 0;
+  padding: 0 16px;
+  border: 1px solid var(--signal-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--signal-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.signal-actions .signal-primary { border-color: var(--signal-color); background: var(--signal-color); color: #fff; }
+.signal-actions .signal-primary:hover:not(:disabled) { background: var(--signal-color-hover); }
+.signal-actions button:disabled { opacity: .5; cursor: not-allowed; }
+
+#gymhour-signal :is(button, a, textarea, input):focus-visible { outline: 2px solid var(--signal-text); outline-offset: 2px; }
+#gymhour-signal :is(textarea, input):focus-visible { outline-width: 1px; outline-offset: 0; border-color: var(--signal-text); }
+#gymhour-signal .signal-button button:focus-visible { outline-color: #fff; outline-offset: -4px; }
+
+@keyframes signal-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .signal-button, .signal-panel { animation: none; } }
+
+@media (max-width: 768px) {
+  .signal-button, .signal-panel { right: 16px; bottom: 80px; }
+  .signal-panel { width: calc(100vw - 32px); max-height: calc(100vh - 96px); }
+}

@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import { rateLimit } from 'express-rate-limit';
 import { crmMethods } from '../controllers/crm.Controller.js';
 import { platformMethods } from '../controllers/platform.Controller.js';
+import { signalMethods } from '../controllers/signal.Controller.js';
 import { authenticatePlatformSession, requirePlatformCsrf } from '../services/platformSecurity.service.js';
 
 const platformRouter = express.Router();
@@ -55,6 +56,10 @@ platformRouter.get('/tenants/:id/billing-orders', safe(platformMethods.listTenan
 platformRouter.post('/tenants/:id/subscription/cancel', requirePlatformCsrf, safe(platformMethods.cancelTenantSubscription));
 platformRouter.patch('/tenants/:id/status', requirePlatformCsrf, safe(platformMethods.changeTenantStatus));
 platformRouter.post('/tenants/:id/purge', requirePlatformCsrf, safe(platformMethods.purgeTenant));
+platformRouter.get('/errors', signalMethods.list);
+platformRouter.get('/errors/summary', signalMethods.summary);
+platformRouter.get('/errors/:id', signalMethods.detail);
+platformRouter.patch('/errors/:id', requirePlatformCsrf, signalMethods.update);
 platformRouter.get('/audit', safe(platformMethods.auditList));
 platformRouter.get('/billing/unlinked-payments', safe(platformMethods.listUnlinkedPayments));
 platformRouter.post('/billing/unlinked-payments/:id/link', requirePlatformCsrf, safe(platformMethods.linkUnlinkedPayment));

@@ -6,6 +6,7 @@ Proyecto base de Gymhour para la gestión integral de gimnasios. El monorepo re�
 gymhour/
 ├── gymhour-backend/   API Node.js, Express, TypeScript y Prisma/MySQL
 ├── gymhour-frontend/  Aplicación React
+├── gymhour-signal/    Registro de errores y mensajes de usuarios, con API y base propias
 └── package.json       Workspaces y comandos del monorepo
 ```
 
@@ -31,6 +32,8 @@ Los archivos `.env` no se versionan. La plantilla `.env.example` sí forma parte
 El cobro de cuotas a socios con Mercado Pago (botón de pago, débito automático y recargo por atraso) necesita su propia configuración: la cuenta de Mercado Pago de Gymhour, sus apps de test y de producción, y las variables `MP_*` y `API_PUBLIC_URL`. Ver [`gymhour-backend/MERCADOPAGO.md`](gymhour-backend/MERCADOPAGO.md).
 
 La medición para Meta Ads (píxel y API de Conversiones) es opcional: sin las variables `META_*` queda apagada. Ver [`gymhour-backend/META_EVENTS.md`](gymhour-backend/META_EVENTS.md).
+
+El registro de errores (`gymhour-signal`) también es opcional: sin `REACT_APP_SIGNAL_URL` queda apagado. Se instala aparte. Ver [`gymhour-signal/README.md`](gymhour-signal/README.md).
 
 ## Desarrollo
 
